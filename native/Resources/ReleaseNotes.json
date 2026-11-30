@@ -1,25 +1,25 @@
 {
-  "version": "1.5.8",
-  "build": 43,
+  "version": "1.5.9",
+  "build": 44,
   "showOnLaunch": true,
   "title": {
-    "fr": "Mise à jour du moteur",
-    "en": "Browser engine update"
+    "fr": "Redémarrage après une mise à jour",
+    "en": "Restarting after an update"
   },
   "subtitle": {
-    "fr": "Arc Reborn intègre une nouvelle révision de Chromium avec des correctifs de sécurité.",
-    "en": "Arc Reborn includes a newer Chromium revision with security fixes."
+    "fr": "La fermeture d’Arc Reborn a été corrigée pour que l’installation puisse se terminer.",
+    "en": "Arc Reborn now handles shutdown correctly so installation can finish."
   },
   "highlights": [
     {
-      "symbol": "shield.lefthalf.filled",
+      "symbol": "arrow.clockwise",
       "title": {
-        "fr": "Chromium 156.0.8078.109",
-        "en": "Chromium 156.0.8078.109"
+        "fr": "Fin du redémarrage bloqué",
+        "en": "Fixed a restart hang"
       },
       "detail": {
-        "fr": "Le moteur passe à CEF 156.0.32. Cette révision intègre les correctifs de sécurité publiés sur la branche Chromium 156.",
-        "en": "The engine moves to CEF 156.0.32. This revision incorporates security fixes from the Chromium 156 branch."
+        "fr": "Arc Reborn ferme les fenêtres Chromium restées ouvertes en arrière-plan avant de redémarrer.",
+        "en": "Arc Reborn closes leftover Chromium background windows before restarting."
       }
     }
   ]

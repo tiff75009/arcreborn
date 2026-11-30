@@ -1,25 +1,25 @@
 {
-  "version": "1.5.7",
-  "build": 42,
+  "version": "1.5.8",
+  "build": 43,
   "showOnLaunch": true,
   "title": {
-    "fr": "Survol de la barre latérale",
-    "en": "Sidebar hover fix"
+    "fr": "Mise à jour du moteur",
+    "en": "Browser engine update"
   },
   "subtitle": {
-    "fr": "La barre latérale tient compte des fenêtres qui la recouvrent.",
-    "en": "The sidebar now respects overlapping windows."
+    "fr": "Arc Reborn intègre une nouvelle révision de Chromium avec des correctifs de sécurité.",
+    "en": "Arc Reborn includes a newer Chromium revision with security fixes."
   },
   "highlights": [
     {
-      "symbol": "macwindow.on.rectangle",
+      "symbol": "shield.lefthalf.filled",
       "title": {
-        "fr": "Le survol s’arrête au bord de la fenêtre",
-        "en": "Hover stops at the window edge"
+        "fr": "Chromium 156.0.8078.109",
+        "en": "Chromium 156.0.8078.109"
       },
       "detail": {
-        "fr": "Quand le pointeur passe sur une autre application, l’onglet situé derrière perd sa surbrillance et son bouton de fermeture disparaît. La partie visible de la barre latérale reste réactive.",
-        "en": "When your pointer moves over another app, the tab behind it loses its highlight and its close button disappears. The exposed part of the sidebar still responds."
+        "fr": "Le moteur passe à CEF 156.0.32. Cette révision intègre les correctifs de sécurité publiés sur la branche Chromium 156.",
+        "en": "The engine moves to CEF 156.0.32. This revision incorporates security fixes from the Chromium 156 branch."
       }
     }
   ]

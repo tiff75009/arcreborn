@@ -378,7 +378,8 @@ static void Notify(NSString *name) { [[NSNotificationCenter defaultCenter] postN
 // A browser's OnBeforeClose precedes the destruction of its Views window.
 // Keep Chromium's UI loop alive through both callbacks, including auxiliary
 // windows which don't have a tab ID.
-static size_t liveChromeWindows = 0;
+class TrackedChromeWindow;
+static std::map<TrackedChromeWindow*, CefRefPtr<CefWindow>> liveChromeWindows;
 static CFRunLoopObserverRef quitIdleObserver = nullptr;
 static void ClearQuitIdleObserver() {
   if (!quitIdleObserver) return;
@@ -387,17 +388,17 @@ static void ClearQuitIdleObserver() {
   quitIdleObserver = nullptr;
 }
 static bool CanStopBrowserLoop() {
-  return running && quitting && browsers.empty() && pendingBrowsers.empty() && liveChromeWindows == 0;
+  return running && quitting && browsers.empty() && pendingBrowsers.empty() && liveChromeWindows.empty();
 }
 class TrackedChromeWindow : public CefWindowDelegate {
  public:
   void OnWindowCreated(CefRefPtr<CefWindow> window) final {
-    ++liveChromeWindows;
+    liveChromeWindows.emplace(this, window);
     WindowCreated(window);
   }
   void OnWindowDestroyed(CefRefPtr<CefWindow> window) final {
     WindowDestroyed(window);
-    --liveChromeWindows;
+    liveChromeWindows.erase(this);
     if (CanStopBrowserLoop()) dispatch_async(dispatch_get_main_queue(), ^{ QuitNext(); });
   }
  protected:
@@ -1155,8 +1156,23 @@ class NativeClient : public CefClient,
 
 static void QuitNext() {
   if (!quitting) return;
-  if (browsers.empty()) { if (CanStopBrowserLoop()) Notify(@"BrowserEngineReadyToQuit"); return; }
-  browsers.begin()->second->GetHost()->CloseBrowser(false);
+  if (!browsers.empty()) {
+    browsers.begin()->second->GetHost()->CloseBrowser(false);
+    return;
+  }
+  if (!pendingBrowsers.empty()) return;
+  if (CanStopBrowserLoop()) {
+    Notify(@"BrowserEngineReadyToQuit");
+    return;
+  }
+  // CEF can destroy a browser while leaving its hidden Views window open.
+  // Close those windows after the browsers have handled their unload prompts.
+  // Take a snapshot because closing a window can remove it from the registry.
+  const auto remainingWindows = liveChromeWindows;
+  for (const auto& entry : remainingWindows) {
+    const auto& window = entry.second;
+    if (window->IsValid() && !window->IsClosed()) window->Close();
+  }
 }
 
 // Chrome-owned windows provide the real extension actions and installation UI.
@@ -1366,7 +1382,7 @@ static bool ChangeDownloadPreference(const char* key, CefRefPtr<CefValue> value)
 }
 + (void)shutdown {
   [extensionOpenTraceTimer invalidate]; extensionOpenTraceTimer = nil;
-  BrowserTrace(@"cef.shutdown.begin",@{@"browsers":@(browsers.size()),@"pending":@(pendingBrowsers.size()),@"windows":@(liveChromeWindows)});
+  BrowserTrace(@"cef.shutdown.begin",@{@"browsers":@(browsers.size()),@"pending":@(pendingBrowsers.size()),@"windows":@(liveChromeWindows.size())});
   quitSuspensions.clear(); downloadControls.clear();
   if (!running || !browsers.empty() || !pendingBrowsers.empty()) return;
   RegisterNativePasswordPrompt(false);
