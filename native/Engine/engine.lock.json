@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "156.0.8078.88-arcreborn.1",
+  "version": "156.0.8078.109-arcreborn.1",
   "platform": "macos-arm64",
-  "cefCommit": "57389f04a61ab0e9603d9f96602843d0e08bb11c",
-  "chromiumCommit": "8954d18543712dc11b97c3aca0a6e714aa2d7dcd",
+  "cefCommit": "3d1f4abe1f5978bfc57e374e251611c256843cbb",
+  "chromiumCommit": "f8ec2e9b4054b80e455132faba2ce1a3548be61b",
   "depotToolsCommit": "132599ebbd8d22d1b1bd5ea703a6d3bc493edd71",
   "branch": "8078",
   "patches": [
@@ -62,10 +62,10 @@
   ],
   "gnDefines": "use_system_xcode=true is_official_build=true is_component_build=false symbol_level=0 use_remoteexec=false proprietary_codecs=true ffmpeg_branding=\"Chrome\" media_use_openh264=true rtc_use_h264=true rtc_use_h265=false enable_hevc_parser_and_hw_decoder=true enable_platform_hevc=true is_debug=false dcheck_always_on=false enable_expensive_dchecks=false chrome_pgo_phase=2 use_thin_lto=false disable_fieldtrial_testing_config=true",
   "buildTarget": "cef_framework",
+  "cefVersion": "156.0.32",
   "archive": {
-    "name": "ArcReborn-Engine-156.0.8078.88-arcreborn.1-macos-arm64.tar.gz",
-    "url": "https://github.com/tiff75009/arcreborn/releases/download/engine-156.0.8078.88-arcreborn.1/ArcReborn-Engine-156.0.8078.88-arcreborn.1-macos-arm64.tar.gz",
-    "sha256": "69199ef5742ed547e1f2a7dc56f71c3395dc96f1eb46831f4e0bc24bb1e58610"
-  },
-  "cefVersion": "156.0.28"
+    "name": "ArcReborn-Engine-156.0.8078.109-arcreborn.1-macos-arm64.tar.gz",
+    "sha256": "a758b74b554517bf98655f367970929c5140734af8e7de2730a980b542718727",
+    "url": "https://github.com/tiff75009/arcreborn/releases/download/engine-156.0.8078.109-arcreborn.1/ArcReborn-Engine-156.0.8078.109-arcreborn.1-macos-arm64.tar.gz"
+  }
 }
