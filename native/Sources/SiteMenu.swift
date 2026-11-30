@@ -242,34 +242,49 @@ final class SiteMenu: NSObject, NSPopoverDelegate {
         var allSiteSettings:(()->Void)?
     }
     private let popover = NSPopover()
-    private let surface = SiteMenuSurface(frame:NSRect(x:0,y:0,width:236,height:294))
+    private let surface = SiteMenuSurface()
     private var pointerMonitor:Any?
     private var deactivateObserver:NSObjectProtocol?
     private var trackingMore = false
+    private weak var moreMenu:NSMenu?
     private weak var ownerWindow:NSWindow?
     private let actions:Actions
     private let language:String
+    private let profile:String
     private let dismissed:()->Void
     private var afterClose:(()->Void)?
+    private var invalidated = false
     var isShown:Bool { popover.isShown }
     var pointerChanged:(()->Void)?
-    init(language:String,color:NSColor,secureConnection:Bool,developerOpen:Bool,automaticPiP:Bool,pipOpen:Bool,extensions items:[BrowserExtension] = [],pinned:Set<String> = [],activateExtension:@escaping (BrowserExtension)->Void = { _ in },pinExtension:@escaping (BrowserExtension)->Void = { _ in },actions:Actions,dismissed:@escaping ()->Void) {
-        self.language = language; self.actions = actions; self.dismissed = dismissed
+    init(language:String,color:NSColor,site:String,profile:String,permissions:[String:Any]?,
+         secureConnection:Bool,developerOpen:Bool,automaticPiP:Bool,pipOpen:Bool,
+         extensions items:[BrowserExtension] = [],pinned:Set<String> = [],
+         activateExtension:@escaping (BrowserExtension)->Void = { _ in },pinExtension:@escaping (BrowserExtension)->Void = { _ in },
+         actions:Actions,dismissed:@escaping ()->Void) {
+        self.language = language; self.profile = profile; self.actions = actions; self.dismissed = dismissed
         super.init()
+        let headerHeight:CGFloat = 44
+        let capturing = permissions?["capturingMedia"] as? Bool == true
+        let permissionHeight:CGFloat = (permissions == nil ? 0 : 92) + (capturing ? 18 : 0)
+        let settingsLinkHeight:CGFloat = actions.allSiteSettings == nil ? 0 : 26
+        let extraHeight = headerHeight + permissionHeight + settingsLinkHeight
+        surface.frame = NSRect(x:0,y:0,width:236,height:294+extraHeight)
         surface.material = .popover; surface.blendingMode = .behindWindow; surface.state = .active; surface.wantsLayer = true
         surface.layer?.cornerRadius = 19
         surface.layer?.borderWidth = 0.5
         surface.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
         let wash = NSView(frame:surface.bounds); wash.wantsLayer = true; wash.layer?.backgroundColor = color.withAlphaComponent(0.22).cgColor; surface.addSubview(wash)
+        contextLabel(site,frame:NSRect(x:12,y:10,width:212,height:18),weight:.semibold,opacity:0.92)
+        contextLabel(String(format:t("siteProfile"),profile),frame:NSRect(x:12,y:29,width:212,height:15),opacity:0.63)
         let quick:[(String,String,(() -> Void)?)] = [
             ("square.and.arrow.up","sharePage",actions.share), (pipOpen ? "pip.exit" : "pip.enter",pipOpen ? "closePiP" : "openPiP",actions.pictureInPicture),
             ("camera","capturePage",actions.capture), ("viewfinder","find",actions.find)
         ]
         for (index,item) in quick.enumerated() {
             let button = SiteMenuAction(symbol:item.0,title:t(item.1),compact:true,action:item.2.map { action in { [weak self] in self?.close(completion:action) } })
-            button.frame = NSRect(x:10+index*56,y:10,width:48,height:32); surface.addSubview(button)
+            button.frame = NSRect(x:10+CGFloat(index)*56,y:headerHeight+10,width:48,height:32); surface.addSubview(button)
         }
-        let extensions = SiteMenuSection(frame:NSRect(x:0,y:53,width:236,height:66),title:t("manageSection"),enabled:actions.manageExtensions != nil) { [weak self] in
+        let extensions = SiteMenuSection(frame:NSRect(x:0,y:headerHeight+53,width:236,height:66),title:t("manageSection"),enabled:actions.manageExtensions != nil) { [weak self] in
             self?.close(); actions.manageExtensions?()
         }
         extensions.headerAction.toolTip = t("manageExtensions")
@@ -295,8 +310,17 @@ final class SiteMenu: NSObject, NSPopoverDelegate {
         }
         let add = SiteMenuAction(symbol:"plus",title:t("addExtension"),compact:true,action:actions.addExtension.map { action in { [weak self] in self?.close(); action() } })
         add.translucentTile = true; add.frame = NSRect(x:items.count*56,y:4,width:48,height:32); strip.addSubview(add)
-        let settings = SiteMenuSection(frame:NSRect(x:0,y:125,width:236,height:114),title:t("moreSection"),enabled:true) { [weak self] in
-            self?.showMore(settingsOnly:true,at:NSPoint(x:222,y:145))
+        let settingsTop = 125+extraHeight
+        let permissionTop = 125+headerHeight
+        if let permissions { addPermissions(permissions,capturing:capturing,top:permissionTop) }
+        if let action = actions.allSiteSettings {
+            let link = SiteMenuHeaderButton(t("allSiteSettings")) { [weak self] in self?.close(completion:action) }
+            link.frame = NSRect(x:9,y:permissionTop+permissionHeight,width:218,height:22)
+            link.toolTip = t("allSiteSettingsHelp")
+            surface.addSubview(link)
+        }
+        let settings = SiteMenuSection(frame:NSRect(x:0,y:settingsTop,width:236,height:114),title:t("moreSection"),enabled:actions.clearCache != nil || actions.clearCookies != nil) { [weak self] in
+            self?.showMore(settingsOnly:true,at:NSPoint(x:222,y:settingsTop+20))
         }
         settings.headerAction.setAccessibilityLabel(t("moreSiteSettings"))
         surface.addSubview(settings)
@@ -310,21 +334,48 @@ final class SiteMenu: NSObject, NSPopoverDelegate {
         pip.configureToggle(isOn:automaticPiP,onDetail:t("enabledState"),offDetail:t("offState"))
         pip.toolTip = t("automaticPiPHelp")
         pip.frame = NSRect(x:8,y:68,width:220,height:46); settings.addSubview(pip)
-        let separator = NSBox(); separator.boxType = .separator; separator.frame = NSRect(x:10,y:244,width:216,height:1); surface.addSubview(separator)
+        let separator = NSBox(); separator.boxType = .separator; separator.frame = NSRect(x:10,y:244+extraHeight,width:216,height:1); surface.addSubview(separator)
         let badge = SiteConnectionButton(title:t(secureConnection ? "httpsConnection" : "notSecureConnection"),secure:secureConnection,action:actions.certificate.map { action in
             { [weak self] in self?.close(completion:action) }
         })
-        badge.frame = NSRect(x:10,y:255,width:badge.preferredWidth,height:28)
+        badge.frame = NSRect(x:10,y:255+extraHeight,width:badge.preferredWidth,height:28)
         badge.toolTip = actions.certificate == nil ? t("notSecureConnection") : (language == "fr" ? "Afficher le certificat" : "Show Certificate")
         surface.addSubview(badge)
-        let more = NavigationButton(t("more"),symbol:"ellipsis") { [weak self] in self?.showMore() }; more.ink = .white; more.contentTintColor = .white.withAlphaComponent(0.8)
-        more.frame = NSRect(x:194,y:253,width:32,height:32); more.wantsLayer = true; more.layer?.cornerRadius = 16; surface.addSubview(more)
+        let more = NavigationButton(t("more"),symbol:"ellipsis") { [weak self] in self?.showMore(at:NSPoint(x:210,y:268+extraHeight)) }; more.ink = .white; more.contentTintColor = .white.withAlphaComponent(0.8)
+        more.frame = NSRect(x:194,y:253+extraHeight,width:32,height:32); more.wantsLayer = true; more.layer?.cornerRadius = 16; surface.addSubview(more)
+        more.isHidden = actions.clearCache == nil && actions.clearCookies == nil && actions.manageExtensions == nil
         let controller = NSViewController(); controller.view = surface
         popover.contentViewController = controller; popover.contentSize = surface.frame.size; popover.behavior = .applicationDefined
         popover.appearance = NSAppearance(named:.darkAqua); popover.delegate = self
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
     private func t(_ key:String)->String { L10n.text(key,language:language) }
+    @discardableResult private func contextLabel(_ value:String,frame:NSRect,weight:NSFont.Weight = .regular,opacity:CGFloat = 0.78) -> NSTextField {
+        let label = NSTextField(labelWithString:value)
+        label.frame = frame; label.font = .systemFont(ofSize:12,weight:weight)
+        label.textColor = .white.withAlphaComponent(opacity)
+        label.lineBreakMode = .byTruncatingTail; label.toolTip = value
+        surface.addSubview(label)
+        return label
+    }
+    private func addPermissions(_ permissions:[String:Any],capturing:Bool,top:CGFloat) {
+        contextLabel(t("sitePermissions"),frame:NSRect(x:10,y:top,width:216,height:17),weight:.semibold)
+        let rows = [("camera","siteCamera"),("microphone","siteMicrophone"),("location","siteLocation"),("notifications","siteNotifications")]
+        let states = ["allow":"sitePermissionAllowed","block":"sitePermissionBlocked","ask":"sitePermissionAsk",
+                      "default":"sitePermissionDefault","session":"sitePermissionSession"]
+        for (index,row) in rows.enumerated() {
+            let y = top+18+CGFloat(index)*17
+            let name = t(row.1)
+            let status = t(states[permissions[row.0] as? String ?? ""] ?? "sitePermissionUnavailable")
+            let label = contextLabel(name,frame:NSRect(x:12,y:y,width:98,height:16))
+            label.setAccessibilityLabel(name+", "+status)
+            let value = contextLabel(status,frame:NSRect(x:112,y:y,width:112,height:16),opacity:0.68)
+            value.alignment = .right; value.setAccessibilityElement(false)
+        }
+        if capturing {
+            contextLabel(t("siteMediaActive"),frame:NSRect(x:12,y:top+87,width:212,height:17),weight:.medium,opacity:0.95)
+        }
+    }
     private func heading(_ key:String,in section:NSView) {
         let label = NSTextField(labelWithString:t(key)); label.font = .systemFont(ofSize:14,weight:.semibold); label.textColor = .white.withAlphaComponent(0.75); label.frame = NSRect(x:10,y:0,width:150,height:22); section.addSubview(label)
     }
@@ -360,9 +411,14 @@ final class SiteMenu: NSObject, NSPopoverDelegate {
         if let deactivateObserver { NotificationCenter.default.removeObserver(deactivateObserver); self.deactivateObserver = nil }
     }
     deinit { removePointerMonitor() }
+    func invalidate() {
+        invalidated = true; afterClose = nil
+        moreMenu?.cancelTracking()
+        close(animated:false)
+    }
     func close(animated:Bool = true,completion:(()->Void)? = nil) {
-        guard isShown else { completion?(); return }
-        afterClose = completion
+        guard isShown else { if !invalidated { completion?() }; return }
+        afterClose = invalidated ? nil : completion
         // Extension actions hand focus to another native popup. Do not make
         // their loading wait for the system popover's closing animation.
         if !animated { popover.animates = false }
@@ -374,38 +430,37 @@ final class SiteMenu: NSObject, NSPopoverDelegate {
         dismissed()
         completion?()
     }
-    private func showMore(settingsOnly:Bool = false,at anchor:NSPoint = NSPoint(x:210,y:268)) {
-        trackingMore = true; defer { trackingMore = false }
+    private func showMore(settingsOnly:Bool = false,at anchor:NSPoint) {
+        guard !invalidated else { return }
         let menu = NSMenu(); menu.autoenablesItems = false
-        for (key,action) in [("clearSiteCache",actions.clearCache),("clearSiteCookies",actions.clearCookies),("-",nil),("manageBoosts",nil),("newBoost",nil),("-",nil),("manageExtensions",actions.manageExtensions),("addExtension",actions.addExtension),("-",nil),("allSiteSettings",actions.allSiteSettings)] as [(String,(() -> Void)?)] {
+        trackingMore = true; moreMenu = menu
+        defer { trackingMore = false; moreMenu = nil }
+        for (key,action) in [("clearSiteCache",actions.clearCache),("clearSiteCookies",actions.clearCookies),("-",nil),("manageBoosts",nil),("newBoost",nil),("-",nil),("manageExtensions",actions.manageExtensions),("addExtension",actions.addExtension)] as [(String,(() -> Void)?)] {
             if settingsOnly && ["manageBoosts","newBoost","manageExtensions","addExtension"].contains(key) { continue }
             if key == "-" {
                 if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
                 continue
             }
-            let item = NSMenuItem(title:t(key),action:action == nil ? nil : #selector(performMore(_:)),keyEquivalent:"")
+            let title = key == "clearSiteCache" ? String(format:t("clearCacheForProfile"),profile) : t(key)
+            let item = NSMenuItem(title:title,action:action == nil ? nil : #selector(performMore(_:)),keyEquivalent:"")
             item.target = self; item.isEnabled = action != nil; item.representedObject = key
             if key == "clearSiteCache" { item.toolTip = t("clearCacheScope") }
             if key == "clearSiteCookies" { item.toolTip = t("clearCookiesScope") }
             menu.addItem(item)
         }
+        if menu.items.last?.isSeparatorItem == true { menu.removeItem(at:menu.numberOfItems-1) }
         menu.popUp(positioning:nil,at:anchor,in:surface)
     }
     @objc private func performMore(_ item:NSMenuItem) {
+        guard !invalidated else { return }
         let action: (() -> Void)?
         switch item.representedObject as? String {
         case "clearSiteCache": action = actions.clearCache
         case "clearSiteCookies": action = actions.clearCookies
         case "manageExtensions": action = actions.manageExtensions
         case "addExtension": action = actions.addExtension
-        case "allSiteSettings":
-            // Finish the context menu and popover before focusing the new tab.
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }; self.close(completion:self.actions.allSiteSettings)
-            }
-            return
         default: action = nil
         }
-        close(); action?()
+        close(completion:action)
     }
 }

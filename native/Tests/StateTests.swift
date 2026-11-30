@@ -34,6 +34,7 @@ import CoreGraphics
         try sharedFavoriteProfileTests()
         spaceNavigationTests()
         deletionUndoTests()
+        try sessionRecoveryTests()
         var harmony = SpaceTheme.solid("#0086A6").preparedForColorWheel()
         check(harmony.pickerVersion == 1 && harmony.points[0].color == "#0086A6", "opening wheel preserves saved color")
         harmony.addHarmonyColor(); harmony.addHarmonyColor(); harmony.addHarmonyColor()
@@ -208,6 +209,62 @@ import CoreGraphics
         mustThrow("symlink write") { try store.save(original) }
         check(try String(contentsOf: outside, encoding: .utf8) == "do not touch", "outside symlink target untouched")
         print("PASS: \(passed) native state assertions")
+    }
+    static func sessionRecoveryTests() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("arc-recovery-tests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let store = SessionStore(directory:directory)
+        var backup = BrowserSession.fresh()
+        let originalProfile = backup.profiles[0].id
+        _ = backup.createTab(url:"https://example.invalid/backup")
+        var current = BrowserSession.fresh(language:"en")
+        let currentProfile = current.profiles[0].id
+        current.savePasswords = false
+        current.cloudSyncState = [currentProfile:NativeCloudCheckpoint(enabled:false,revision:5)]
+        _ = current.createTab(url:"https://example.invalid/current")
+        try store.save(backup)
+        try store.save(current)
+        try store.save(current)
+        let snapshots = try store.recoverySnapshots()
+        check(snapshots.count == 1 && snapshots[0].source == .backup && snapshots[0].session == backup,
+              "an identical final save preserves the distinct previous generation")
+
+        var pending = current
+        _ = pending.createTab(url:"https://example.invalid/pending")
+        store.saveInBackground(pending) { _ in }
+        let restored = try store.restoreNavigation(snapshots[0],preserving:pending)
+        check(restored.tabs == backup.tabs && restored.activeSpaceID == backup.activeSpaceID,
+              "restore replaces navigation with the selected generation")
+        check(restored.language == "en" && restored.savePasswords == false && restored.cloudSyncState == current.cloudSyncState,
+              "restore preserves current preferences and sync checkpoint")
+        check(Set(restored.profiles.map(\.id)) == [currentProfile,originalProfile],"restore retains the original profile association")
+        check(try store.load() == restored,"a deferred write cannot overwrite a confirmed restoration")
+        var edited = restored
+        _ = edited.createTab(url:"https://example.invalid/edited")
+        try store.save(edited)
+        let point = try store.recoverySnapshots().first { $0.source == .beforeRestore }!
+        check(point.session == pending,"ordinary saves cannot overwrite the return point, including pending edits")
+
+        try FileManager.default.removeItem(at:store.backupURL)
+        try FileManager.default.createSymbolicLink(at:store.backupURL,withDestinationURL:store.fileURL)
+        mustThrow("unsafe restore cannot overwrite a previous return point") {
+            _ = try store.restoreNavigation(point,preserving:edited)
+        }
+        check(try store.load() == edited,"an unsuccessful restore leaves the live session intact")
+        check(try store.recoverySnapshots().filter { $0.source == .beforeRestore }.count == 1,"failed restore does not rotate return points")
+        try FileManager.default.removeItem(at:store.backupURL)
+        let recovered = try store.restoreNavigation(point,preserving:edited)
+        check(recovered.tabs == pending.tabs && recovered.language == "en","the user can restore the pre-change session")
+
+        for i in 0..<12 {
+            var revision = recovered
+            revision.tabs[0].title = "Pending \(i)"
+            store.saveInBackground(revision) { _ in }
+        }
+        var final = recovered
+        final.tabs[0].title = "Committed"
+        try store.save(final)
+        check(try store.load() == final,"final foreground save is serialized after deferred writes")
     }
     static func spaceIconPersistenceTests() throws {
         for icon in ["🪐", "sf:heart.fill", "none"] {

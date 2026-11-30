@@ -472,6 +472,10 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
     var windowClosed: ((BrowserController)->Void)?
     var sharedTabHistory: ((NativeTab,String)->Data?)?
     var newWindowRequested: ((BrowserWindowKind)->Void)?
+    var restoreSessionRequested: (() -> Void)?
+    var settingsUtilityRequested: ((String,String) -> Bool)?
+    let settingsUtilityProfile: String?
+    var persistSessionInBackground: ((BrowserSession, @escaping (Error?) -> Void) throws -> Void)?
     var relaunchAfterHistoryImport: ((@escaping ()->Void)->Void)?
     var privateAddressRequested: ((String)->Void)?
     var windowAddressRequested: ((String)->Void)?
@@ -552,6 +556,8 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
     private var copyLinkButton: CopyLinkButton!
     private var siteMenuButton: NavigationButton!
     private var siteMenu: SiteMenu?
+    private var siteActionTarget: SiteActionTarget?
+    private var siteActionRevision: UInt64 = 0
     private lazy var extensionCatalog = ExtensionCatalog(directory:store.directory,liveSettings:{ [weak self] profile in self?.engine.extensionSettings(profile:profile) })
     private var extensionInstallNotice:ExtensionInstallNotice?
     private var extensionButtons:[ExtensionActionButton] = []
@@ -648,8 +654,10 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
     private let dragType = SidebarTabDrag.tabType
     private let palette = ["#B367A5", "#A5C4DD", "#A6C9BB", "#E2C1A5", "#B5B3E6", "#B6BFD2"]
 
-    init(session: BrowserSession, store: SessionStore, windowID:String = UUID().uuidString, kind:BrowserWindowKind = .normal, privateWindow:Bool = false) {
+    init(session: BrowserSession, store: SessionStore, windowID:String = UUID().uuidString, kind:BrowserWindowKind = .normal,
+         privateWindow:Bool = false, settingsUtilityProfile:String? = nil) {
         self.windowID = windowID; windowKind = kind; isPrivateWindow = privateWindow
+        self.settingsUtilityProfile = settingsUtilityProfile
         initialSpaceID = session.activeSpaceID
         engine = WindowBrowserEngine(windowID:windowID)
         self.session = session; self.store = store
@@ -735,7 +743,7 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         recentPeek.removeRecent = { [weak self] in self?.libraryStore.dismissRecentFile($0) }
         recentPeek.transferSeen = { [weak self] in self?.libraryStore.acknowledge([$0]) }
         if kind == .compact {
-            let bar = WindowChromeBar(compact:kind == .compact,privateWindow:privateWindow,language:session.language,
+            let bar = WindowChromeBar(compact:true,privateWindow:privateWindow,language:session.language,contextTitle:settingsTitle,
                 back:{ [weak self] in self?.backAction(nil) },forward:{ [weak self] in self?.forwardAction(nil) },reload:{ [weak self] in self?.reloadAction(nil) },expand:{ [weak self] in self?.promoteWindowRequested?() })
             bar.navigate = { [weak self] value in self?.navigate(value,newTab:false) }
             windowChrome = bar; root.addSubview(bar)
@@ -943,8 +951,17 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         saveTask?.cancel()
         let task = DispatchWorkItem { [weak self] in
             guard let self, !self.isQuitting else { return }
-            do { try self.store.save(self.session); self.lastSaveError = nil }
-            catch { if self.lastSaveError != error.localizedDescription { self.lastSaveError = error.localizedDescription; self.showError(self.t("saveError"), detail: error.localizedDescription) } }
+            let report: (Error?) -> Void = { [weak self] error in
+                guard let self, !self.isQuitting, !self.closingWindow else { return }
+                if let error, self.lastSaveError != error.localizedDescription {
+                    self.lastSaveError = error.localizedDescription
+                    self.showError(self.t("saveError"),detail:error.localizedDescription)
+                } else if error == nil { self.lastSaveError = nil }
+            }
+            do {
+                if let persist = self.persistSessionInBackground { try persist(self.session,report) }
+                else { try self.store.save(self.session); report(nil) }
+            } catch { report(error) }
         }
         saveTask = task; DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: task)
     }
@@ -2358,7 +2375,16 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
                          ink:sidebarInk, label:splitText("Chargement de la page","Page loading"))
     }
 
+    private var settingsTitle: String? {
+        settingsUtilityProfile.map { splitText("Réglages","Settings") + " · " + $0 }
+    }
     private func updateToolbar() {
+        if let target = siteActionTarget {
+            let tab = activeTab
+            if tab?.id != target.tabID || tab?.url != target.address || activeSpace?.profileID != target.profileID {
+                invalidateSiteActions()
+            }
+        }
         handoffPageChanged?(self)
         updateLoadIndicator()
         updateSplitHeaders()
@@ -2367,7 +2393,11 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         let state = activeTab.flatMap { status[$0.id] }
         windowChrome?.update(url:activeTab?.url ?? "",back:state?.back ?? false,forward:state?.forward ?? false,loading:state?.loading ?? false)
         let pageTitle = activeTab.map { displayTitle($0) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Arc Reborn"
-        window.title = pageTitle + (isPrivateWindow ? splitText(" — Navigation privée"," — Private Browsing") : windowKind == .compact ? splitText(" — Petite fenêtre"," — Little Window") : "")
+        if let settingsTitle {
+            window.title = settingsTitle
+        } else {
+            window.title = pageTitle + (isPrivateWindow ? splitText(" — Navigation privée"," — Private Browsing") : windowKind == .compact ? splitText(" — Petite fenêtre"," — Little Window") : "")
+        }
         backButton.ink = sidebarInk; forwardButton.ink = sidebarInk
         backButton.isEnabled = state?.back ?? false; forwardButton.isEnabled = state?.forward ?? false
         reloadButton.isEnabled = activeTab != nil && !(activeTab?.url.isEmpty ?? true)
@@ -3258,55 +3288,114 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         NSPasteboard.general.setString(url.absoluteString,forType:.string)
         copyLinkButton.copied(); showNotice("urlCopied")
     }
+    private func invalidateSiteActions() {
+        siteActionTarget = nil
+        siteActionRevision &+= 1
+        siteMenu?.invalidate()
+    }
+    private func trackSiteAction(_ target:SiteActionTarget) -> UInt64 {
+        if siteActionTarget != target {
+            invalidateSiteActions()
+            siteActionTarget = target
+        }
+        return siteActionRevision
+    }
+    private func isCurrentSiteTarget(_ target:SiteActionTarget, revision:UInt64, live:Bool) -> Bool {
+        guard !isQuitting, !closingWindow, revision == siteActionRevision, siteActionTarget == target,
+              activeTab?.id == target.tabID, session.siteActionTarget(for:target.tabID) == target else { return false }
+        return !live || engine.siteMatches(tab:target.tabID,address:target.address,profile:target.profileID)
+    }
+    private func confirmSiteDataRemoval(_ target:SiteActionTarget, revision:UInt64, cache:Bool, reload:Bool = false) {
+        guard isCurrentSiteTarget(target,revision:revision,live:true), window.attachedSheet == nil,
+              let profile = session.profiles.first(where:{ $0.id == target.profileID }) else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = cache ? t("clearSiteCache") : t("clearSiteCookies")
+        let profileName = isPrivateWindow ? t("sitePrivateProfile") : profile.name
+        if cache {
+            alert.informativeText = String(format:t("confirmClearCacheScope"),profileName)
+        } else {
+            guard let origin = webOrigin(for:target.address) else { return }
+            alert.informativeText = String(format:t("confirmClearCookiesScope"),origin.absoluteString,profileName)
+        }
+        alert.addButton(withTitle:t("cancel")).keyEquivalent = "\r"
+        alert.addButton(withTitle:t(cache ? "emptySiteCache" : "delete")).keyEquivalent = ""
+        alert.beginSheetModal(for:window) { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn else { return }
+            guard self.isCurrentSiteTarget(target,revision:revision,live:true) else {
+                if !self.isQuitting, !self.closingWindow { self.showTranslationNotice(self.t("siteContextChanged")) }
+                return
+            }
+            let completion: (Bool)->Void = { [weak self] ok in
+                guard let self, !self.isQuitting, !self.closingWindow else { return }
+                if ok {
+                    self.showNotice(cache ? "cacheCleared" : "cookiesCleared")
+                    if reload, self.isCurrentSiteTarget(target,revision:revision,live:true) { self.engine.reload(target.tabID) }
+                } else { self.showError(self.t("siteActionFailed"),detail:"") }
+            }
+            if cache {
+                self.engine.clearCache(forTab:target.tabID,address:target.address,profile:target.profileID,completion:completion)
+            } else {
+                self.engine.clearCookies(forTab:target.tabID,address:target.address,profile:target.profileID,completion:completion)
+            }
+        }
+    }
     private func showSiteMenu(anchor:NSView? = nil) {
         engine.closeExtensionPopup(); extensionInstallNotice?.close()
         if siteMenu?.isShown == true { siteMenu?.close(); return }
-        guard let tab = activeTab, let url = copyableURL else { return }
+        guard let tab = activeTab, let url = copyableURL, let target = session.siteActionTarget(for:tab.id),
+              let profile = session.profiles.first(where:{ $0.id == target.profileID }) else { return }
         commandPalette?.close(); themeEditor?.close(animated:false); iconPicker?.close(); addMenu?.close()
-        let loaded = containers[tab.id] != nil
-        let web = ["http","https"].contains(url.scheme?.lowercased() ?? "")
-        let certificate = engine.certificateInfo(forTab:tab.id).flatMap { SiteCertificate(info:$0) }
+        let revision = trackSiteAction(target)
+        let loaded = engine.siteMatches(tab:tab.id,address:target.address,profile:target.profileID)
+        let origin = webOrigin(for:target.address)
+        let web = origin != nil
+        let permissions = web ? engine.sitePermissions(tab:tab.id,address:target.address,profile:target.profileID) : nil
+        let certificate = loaded ? engine.certificateInfo(forTab:tab.id).flatMap { SiteCertificate(info:$0) } : nil
         let menuAnchor:NSView = anchor ?? siteMenuButton
-        let menu = SiteMenu(language:session.language,color:tint(),secureConnection:certificate?.isSecure == true,developerOpen:tab.developerMode == true,automaticPiP:session.automaticPictureInPictureEnabled(for:tab),pipOpen:engine.hasPictureInPicture(tab.id),extensions:extensionCatalog.entries(profile:activeSpace?.profileID ?? "",force:true),
-                            pinned:Set(extensionCatalog.pins(profile:activeSpace?.profileID ?? "")),
+        func scoped(live:Bool = false, _ action:@escaping (BrowserController)->Void) -> ()->Void {
+            { [weak self] in
+                guard let self, self.isCurrentSiteTarget(target,revision:revision,live:live) else { return }
+                action(self)
+            }
+        }
+        let profileName = isPrivateWindow ? t("sitePrivateProfile") : profile.name
+        let menu = SiteMenu(language:session.language,color:tint(),site:origin?.absoluteString ?? url.lastPathComponent,
+                            profile:profileName,permissions:permissions,secureConnection:certificate?.isSecure == true,
+                            developerOpen:tab.developerMode == true,automaticPiP:session.automaticPictureInPictureEnabled(for:tab),
+                            pipOpen:engine.hasPictureInPicture(tab.id),extensions:extensionCatalog.entries(profile:target.profileID,force:true),
+                            pinned:Set(extensionCatalog.pins(profile:target.profileID)),
                             activateExtension:{ [weak self, weak menuAnchor] item in
-                                guard let menuAnchor else { return }
-                                self?.activateExtension(item, from:menuAnchor)
+                                guard let self, let menuAnchor,
+                                      self.isCurrentSiteTarget(target,revision:revision,live:true) else { return }
+                                self.activateExtension(item,from:menuAnchor,siteContext:(target,revision))
                             },
-                            pinExtension:{ [weak self] in self?.toggleExtensionPin($0) },actions:.init(
-            share:{ [weak self] in
-                guard let self else { return }
-                let picker = NSSharingServicePicker(items:[url]); self.sharingPicker = picker
-                picker.show(relativeTo:self.siteMenuButton.bounds,of:self.siteMenuButton,preferredEdge:.maxY)
+                            pinExtension:{ [weak self] item in
+                                guard let self, self.isCurrentSiteTarget(target,revision:revision,live:false) else { return }
+                                self.toggleExtensionPin(item)
+                            },actions:.init(
+            share:scoped { controller in
+                let picker = NSSharingServicePicker(items:[url]); controller.sharingPicker = picker
+                picker.show(relativeTo:menuAnchor.bounds,of:menuAnchor,preferredEdge:.maxY)
             },
-            capture:loaded ? { [weak self] in self?.startPageCapture(for:tab.id) } : nil,
-            find:loaded ? { [weak self] in self?.findAction(nil) } : nil,
-            developer:loaded ? { [weak self] in self?.toggleDeveloperMode(for:tab.id) } : nil,
-            pictureInPicture:loaded && web ? { [weak self] in self?.togglePictureInPicture(for:tab.id) } : nil,
-            automaticPictureInPicture:web ? { [weak self] in
-                guard let self else { return }
-                self.session.setAutomaticPictureInPicture(!self.session.automaticPictureInPictureEnabled(for:tab),for:tab)
-                self.persist(); self.showSelectedTab()
+            capture:loaded ? scoped(live:true) { $0.startPageCapture(for:tab.id) } : nil,
+            find:loaded ? scoped(live:true) { $0.findAction(nil) } : nil,
+            developer:loaded ? scoped(live:true) { $0.toggleDeveloperMode(for:tab.id) } : nil,
+            pictureInPicture:loaded && web ? scoped(live:true) { $0.togglePictureInPicture(for:tab.id) } : nil,
+            automaticPictureInPicture:web ? scoped(live:loaded) { controller in
+                controller.session.setAutomaticPictureInPicture(!controller.session.automaticPictureInPictureEnabled(for:tab),for:tab)
+                controller.persist(); controller.showSelectedTab()
             } : nil,
-            clearCache:loaded ? { [weak self] in
-                self?.engine.clearCache(forTab:tab.id) { [weak self] ok in
-                    guard let self, !self.isQuitting else { return }
-                    if ok { self.showNotice("cacheCleared") } else { self.showError(self.t("siteActionFailed"),detail:"") }
-                }
+            clearCache:loaded ? scoped(live:true) {
+                $0.confirmSiteDataRemoval(target,revision:revision,cache:true)
             } : nil,
-            clearCookies:loaded && web ? { [weak self] in
-                self?.engine.clearCookies(forTab:tab.id) { [weak self] ok in
-                    guard let self, !self.isQuitting else { return }
-                    if ok { self.showNotice("cookiesCleared") } else { self.showError(self.t("siteActionFailed"),detail:"") }
-                }
+            clearCookies:loaded && web ? scoped(live:true) {
+                $0.confirmSiteDataRemoval(target,revision:revision,cache:false)
             } : nil,
-            manageExtensions:isPrivateWindow ? nil : { [weak self] in self?.manageExtensionsAction(nil) },
-            addExtension:isPrivateWindow ? nil : { [weak self] in self?.addExtensionAction(nil) },
-            certificate:certificate.map { certificate in { [weak self] in
-                guard let self, !self.isQuitting else { return }
-                certificate.show(in:self.window)
-            } },
-            allSiteSettings:web ? { [weak self] in self?.openSiteSettings(for:tab.id) } : nil
+            manageExtensions:isPrivateWindow ? nil : scoped { $0.manageExtensionsAction(nil) },
+            addExtension:isPrivateWindow ? nil : scoped { $0.addExtensionAction(nil) },
+            certificate:certificate.map { certificate in scoped(live:true) { certificate.show(in:$0.window) } },
+            allSiteSettings:web && !isPrivateWindow ? scoped(live:loaded) { $0.openSiteSettings(for:target) } : nil
         ),dismissed:{ [weak self] in
             self?.engine.setPageInputSuppressed(false,forTab:tab.id)
             self?.siteMenu = nil; self?.spaceButton?.suppressHover = false; self?.siteMenuButton.menuOpen = false; self?.updateSidebarHover()
@@ -3388,7 +3477,7 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         extensionCatalog.togglePin(item.id,profile:profile)
         extensionSignature = ""; refreshExtensionToolbar(); layout()
     }
-    private func activateExtension(_ item:BrowserExtension, from source:NSView? = nil) {
+    private func activateExtension(_ item:BrowserExtension, from source:NSView? = nil, siteContext:(SiteActionTarget,UInt64)? = nil) {
         guard let tab = activeTab else { return }
         let requested = ProcessInfo.processInfo.systemUptime
         let anchor: NSView = source ?? (extensionButtons.first(where: { $0.identifier?.rawValue == item.id }) as NSView?) ?? (overflowExtensions.contains(where:{ $0.id == item.id }) ? extensionOverflowButton : siteMenuButton)
@@ -3397,6 +3486,7 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         extensionInstallNotice?.close()
         let open:()->Void = { [weak self] in
             guard let self, self.activeTab?.id == tab.id else { return }
+            if let (target,revision) = siteContext, !self.isCurrentSiteTarget(target,revision:revision,live:true) { return }
             NSLog("Extension %@: handoff after %.1f ms",item.id,(ProcessInfo.processInfo.systemUptime-requested)*1000)
             let result = self.engine.activateExtension(item.id,tab:tab.id,anchor:screenRect)
             if result != 0 {
@@ -3453,15 +3543,9 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
     }
     @objc func manageExtensionsAction(_ sender: Any?) { openExtensions(store:false) }
     @objc func addExtensionAction(_ sender: Any?) { openExtensions(store:true) }
-    private func openSiteSettings(for id:String) {
-        guard !isQuitting, let tab = session.tabs.first(where: { $0.id == id }),
-              let url = siteSettingsURL(for:tab.url) else { return }
-        commandPalette?.close(); addMenu?.close()
-        // The source space owns the request context and its actual permissions.
-        let created = session.createTab(url:url.absoluteString,spaceID:tab.spaceID)
-        guard !created.isEmpty else { return }
-        if let index = session.tabs.firstIndex(where: { $0.id == created }) { session.tabs[index].title = t("settings") }
-        render(); showSelectedTab(); persist()
+    private func openSiteSettings(for target:SiteActionTarget) {
+        guard !isPrivateWindow, let url = siteSettingsURL(for:target.address) else { return }
+        _ = settingsUtilityRequested?(url.absoluteString,target.profileID)
     }
     private func openExtensions(store:Bool, address:String? = nil, above sourceID:String? = nil) {
         guard !isPrivateWindow, !isQuitting, let space = activeSpace else { return }
@@ -3609,7 +3693,7 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
             guard let self, let welcome, !self.isQuitting else { return }
             var candidate = self.session
             candidate.language = language; candidate.onboardingComplete = true
-            if let address, candidate.openSettingsPage(address,profileID:targetProfile) == nil {
+            if let address, !candidate.stageImportSettings(address,profileID:targetProfile) {
                 self.showError(self.t("saveError"),detail:self.splitText("Impossible d’ouvrir le gestionnaire dans le profil choisi.","Could not open the manager in the selected profile."))
                 return
             }
@@ -3755,12 +3839,7 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
     }
     @discardableResult func openProfileSettings(_ address:String,profileID:String) -> Bool {
         guard !isQuitting, !isPrivateWindow, ProfileSettingsLink.all.contains(where: { $0.address == address }) else { return false }
-        var candidate = session
-        guard candidate.openSettingsPage(address,profileID:profileID) != nil else { return false }
-        do { try store.save(candidate) } catch { showError(t("saveError"),detail:error.localizedDescription); return false }
-        finishSpaceSwitch(); commandPalette?.close(); siteMenu?.close(); session = candidate
-        if library != nil { closeLibrary() }
-        render(); showSelectedTab(); window.makeKeyAndOrderFront(nil); persist(); return true
+        return settingsUtilityRequested?(address,profileID) ?? false
     }
     private func promptName(_ title: String, initial: String = "", completion: @escaping (String) -> Void) {
         let alert = NSAlert(); alert.messageText = title; alert.addButton(withTitle: t("save")); alert.addButton(withTitle: t("cancel"))
@@ -4199,6 +4278,7 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
     func browserLoadingChanged(_ tabID: String, loading: Bool, back: Bool, forward: Bool) {
         guard !isQuitting, session.tabs.contains(where: { $0.id == tabID }) else { return }
         var state = status[tabID] ?? TabStatus(); let wasLoading = state.loading; state.loading = loading; state.back = back; state.forward = forward
+        if loading && !wasLoading { browserSiteDocumentChanged(tabID) }
         if loading && !wasLoading && findTabID == tabID { endFind() }
         let previouslyLoaded = state.hasLoaded
         if loading { state.error = nil; if !wasLoading { state.progress = 0 } }
@@ -4325,7 +4405,11 @@ final class BrowserController: NSObject, NSWindowDelegate, BrowserEngineDelegate
         return tab.archivedNavigation?.profileID == profile ? tab.archivedNavigation : nil
     }
 
+    func browserSiteDocumentChanged(_ tabID:String) {
+        if siteActionTarget?.tabID == tabID { invalidateSiteActions() }
+    }
     func browserWillClose(_ tabID: String) {
+        browserSiteDocumentChanged(tabID)
         guard !isQuitting, !closingWindow, !closeParticipants.contains(tabID),
               !destructiveClosing.contains(tabID),
               !profileReloads.values.contains(where:{ $0.waiting.contains(tabID) }),
@@ -4495,7 +4579,7 @@ extension BrowserController {
         guard !isQuitting, engine.captureView(forTab:id) != nil else { return }
         pageCapture?.close(); portraitCapture?.close(); siteMenu?.close(); commandPalette?.close()
         engine.closeExtensionPopup(); extensionInstallNotice?.close()
-        let capture = PageCapture(tabID:id,engine:engine,window:window,language:session.language)
+        let capture = PageCapture(tabID:id,engine:engine,window:window,language:session.language,privateWindow:isPrivateWindow)
         capture.saved = { [weak self] data in guard let self else { return }; try self.libraryStore.saveCapture(data) }
         capture.notice = { [weak self] message in guard let self else { return }; self.undoToast.show(in:self.window,message:message,suffix:"",undoLabel:"",color:self.tint(),offersUndo:false) }
         capture.failed = { [weak self] message in guard let self else { return }; self.showError(self.t("siteActionFailed"),detail:message) }
@@ -4919,6 +5003,7 @@ extension BrowserController {
             return .init()
         }
         switch id {
+        case "restoreData": return .init(enabled:windowKind == .normal && !isPrivateWindow && browsing && restoreSessionRequested != nil)
         case "newTab","commandBar","newFolder": return .init(enabled:spaceCreation == nil)
         case "newProfile": return .init(enabled:session.profiles.count < 50)
         case "newSpace": return .init(enabled:session.spaces.count < BrowserSession.maximumSpaces)
@@ -4992,6 +5077,7 @@ extension BrowserController {
         case "newTab": newTabAction(nil)
         case "commandBar": openLocationAction(nil)
         case "restoreTab": restoreTabAction(nil)
+        case "restoreData": restoreSessionRequested?()
         case "closeTab": closeTabAction(nil)
         case "newProfile": createProfile()
         case "sharePage":
@@ -5010,14 +5096,9 @@ extension BrowserController {
         case "forceReload": if let tab = activeTab { engine.reloadIgnoringCache(tab.id) }
         case "stop": if let tab = activeTab { engine.stop(tab.id) }
         case "clearCache","clearCookies":
-            if let tab = activeTab {
-                let completion: (Bool)->Void = { [weak self] ok in
-                    guard let self, !self.isQuitting else { return }
-                    if ok { self.engine.reload(tab.id) }
-                    else { self.showError(self.t("siteActionFailed"),detail:"") }
-                }
-                if id == "clearCache" { engine.clearCache(forTab:tab.id,completion:completion) }
-                else { engine.clearCookies(forTab:tab.id,completion:completion) }
+            if let tab = activeTab, let target = session.siteActionTarget(for:tab.id),
+               id == "clearCache" || webOrigin(for:target.address) != nil {
+                confirmSiteDataRemoval(target,revision:trackSiteAction(target),cache:id == "clearCache",reload:true)
             }
         case "zoomReset","zoomIn","zoomOut": if let tab = activeTab { engine.setZoomLevel(tab.id,level:id == "zoomReset" ? 0 : engine.zoomLevel(tab.id)+(id == "zoomIn" ? 1 : -1)) }
         case "find": findAction(nil)
@@ -5211,15 +5292,17 @@ extension BrowserController {
             for id in archiveVisible { captureTabPreview(id) }
         } else { previewImages.reset() }
     }
-    func receiveSharedSession(_ shared:BrowserSession) {
+    func receiveSharedSession(_ shared:BrowserSession, keepingWindowSelection:Bool = true) {
         guard !isQuitting, !closingWindow else { return }
         let previous = session
         var next = shared
         next.sidebarWidth = previous.sidebarWidth; next.sidebarHidden = previous.sidebarHidden
-        if next.spaces.contains(where: { $0.id == previous.activeSpaceID }) { next.activeSpaceID = previous.activeSpaceID }
-        for i in next.spaces.indices {
-            if let local = previous.spaces.first(where: { $0.id == next.spaces[i].id }),
-               let selected = local.selectedTabID, next.canSelectTab(selected,in:local.id) { next.spaces[i].selectedTabID = selected }
+        if keepingWindowSelection {
+            if next.spaces.contains(where: { $0.id == previous.activeSpaceID }) { next.activeSpaceID = previous.activeSpaceID }
+            for i in next.spaces.indices {
+                if let local = previous.spaces.first(where: { $0.id == next.spaces[i].id }),
+                   let selected = local.selectedTabID, next.canSelectTab(selected,in:local.id) { next.spaces[i].selectedTabID = selected }
+            }
         }
         guard next != previous else { return }
         session = next
@@ -5233,12 +5316,17 @@ extension BrowserController {
             commandPalette?.close(); siteMenu?.close()
         }
         if previous.profiles != next.profiles { preferencesWindow?.refreshNavigationPreferences() }
-        let changedProfiles = Set(next.spaces.filter { space in previous.spaces.first(where: { $0.id == space.id })?.profileID != space.profileID }.map(\.id))
-        discardDeletedBrowsers(Set(next.tabs.filter { changedProfiles.contains($0.spaceID) }.map(\.id)))
-        let removed = Set(previous.tabs.map(\.id)).subtracting(next.tabs.map(\.id))
-        discardDeletedBrowsers(removed)
-        for tab in next.tabs where containers[tab.id] != nil {
-            if let old = previous.tabs.first(where: { $0.id == tab.id }), old.url != tab.url { engine.navigateTab(tab.id,url:tab.url) }
+        let previousTabs = Dictionary(uniqueKeysWithValues:previous.tabs.map { ($0.id,$0) })
+        let previousProfiles = Dictionary(uniqueKeysWithValues:previous.spaces.map { ($0.id,$0.profileID) })
+        let nextProfiles = Dictionary(uniqueKeysWithValues:next.spaces.map { ($0.id,$0.profileID) })
+        let removed = Set(previousTabs.keys).subtracting(next.tabs.map(\.id))
+        let changedContext = next.tabs.compactMap { tab -> String? in
+            guard let old = previousTabs[tab.id], previousProfiles[old.spaceID] != nextProfiles[tab.spaceID] else { return nil }
+            return tab.id
+        }
+        discardDeletedBrowsers(removed.union(changedContext))
+        for tab in next.tabs where containers[tab.id] != nil && !destructiveClosing.contains(tab.id) {
+            if let old = previousTabs[tab.id], old.url != tab.url { engine.navigateTab(tab.id,url:tab.url) }
         }
         library?.update(session:session); render(); showSelectedTab()
     }

@@ -27,6 +27,7 @@ enum ArcSyncCodec {
     }
     static func canonical(_ session:BrowserSession) -> BrowserSession {
         var result = session
+        result.normalizeSiteSettingsAddresses()
         result.cloudSyncState = nil
         for i in result.tabs.indices where result.tabs[i].archivedNavigation != nil { result.tabs[i].archivedNavigation = nil }
         for i in result.closedTabs.indices where result.closedTabs[i].archivedNavigation != nil { result.closedTabs[i].archivedNavigation = nil }

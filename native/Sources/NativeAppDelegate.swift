@@ -11,6 +11,8 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
     private var baselines: [String:BrowserSession] = [:]
     private var privateOrigins: [String:String] = [:] // ephemeral CEF context ID → originating regular profile
     private var publishTask: DispatchWorkItem?
+    private var persistedWindowRecords: [BrowserWindowRecord]?
+    private var sessionRecoveryInProgress = false
     private var archiveTimer: Timer?
     private var favoriteMigrationAliases: [String:String] = [:]
     let store: SessionStore
@@ -37,6 +39,7 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
         observers.append(center.addObserver(forName: Notification.Name("BrowserEngineQuitCancelled"), object:nil, queue:.main) { [weak self] _ in
             guard let self else { return }
             self.quitting = false
+            BrowserUpdates.shared.sidebar.restartCancelled()
             let resume = self.cancelledOnboardingRelaunch
             self.cancelledOnboardingRelaunch = nil
             DispatchQueue.main.async { resume?(); self.controller?.show() }
@@ -102,7 +105,9 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
             guard let self, !self.quitting else { return nil }
             let state = self.controller?.windowSession ?? self.sharedSession
             guard let id = state.profile(forSpace:state.activeSpaceID)?.id else { return nil }
-            return self.privateOrigins[id] ?? id
+            let regular = self.privateOrigins[id] ?? id
+            return self.sharedSession.profiles.first(where:{ $0.id == regular }) ??
+                state.profiles.first(where:{ $0.id == regular })
         }
         if ProcessInfo.processInfo.environment["BROWSER_NATIVE_TEST_DATA"] != nil,
            let raw = ProcessInfo.processInfo.environment["BROWSER_NATIVE_TEST_AUTOCLOSE"], let seconds = Double(raw), seconds >= 10 {
@@ -123,12 +128,22 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
         }
         if controllers.isEmpty { _ = openWindow(.normal) }
     }
-    private func makeController(state:BrowserSession,kind:BrowserWindowKind,privateWindow:Bool) -> BrowserController {
+    private func makeController(state:BrowserSession,kind:BrowserWindowKind,privateWindow:Bool,settingsUtilityProfile:String? = nil) -> BrowserController {
         let id = UUID().uuidString
         let localStore = SessionStore(directory:store.directory); localStore.memoryOnly = true
-        let next = BrowserController(session:state,store:localStore,windowID:id,kind:kind,privateWindow:privateWindow)
+        let next = BrowserController(session:state,store:localStore,windowID:id,kind:kind,privateWindow:privateWindow,settingsUtilityProfile:settingsUtilityProfile)
         baselines[id] = state; controllers.append(next)
         localStore.saveHandler = { [weak self] value in try self?.save(value,from:id) }
+        next.persistSessionInBackground = { [weak self] value, completion in
+            try self?.save(value,from:id,completion:completion)
+        }
+        next.restoreSessionRequested = { [weak self, weak next] in
+            if let next { self?.showSessionRecovery(from:next) }
+        }
+        next.settingsUtilityRequested = { [weak self,weak next] address, profile in
+            guard let next else { return false }
+            return self?.openSettingsUtility(address,profileID:profile,from:next) ?? false
+        }
         next.becameKey = { [weak self] value in
             self?.controller = value; self?.buildMenu(); self?.refreshHandoff()
             OnboardingRelaunch.windowDidOpen(value.window)
@@ -170,6 +185,23 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
         }
         controller = next
         return next
+    }
+    private func openSettingsUtility(_ address:String,profileID:String,from source:BrowserController) -> Bool {
+        guard !quitting, !source.isClosingWindow, !source.isPrivateWindow,
+              let state = source.windowSession.settingsUtilitySession(address,profileID:profileID),
+              let profile = state.profiles.first, let tab = state.tabs.first else { return false }
+        if let existing = controllers.first(where:{
+            $0.settingsUtilityProfile != nil && !$0.isClosingWindow &&
+            $0.windowSession.profiles.first?.id == profileID && $0.selectedWindowURL == tab.url
+        }) {
+            existing.show()
+            return true
+        }
+        let utility = makeController(state:state,kind:.compact,privateWindow:false,settingsUtilityProfile:profile.name)
+        utility.window.isRestorable = false
+        utility.window.center()
+        utility.show()
+        return true
     }
     @discardableResult func openWindow(_ kind:BrowserWindowKind,from source:BrowserController? = nil,initialAddress:String? = nil) -> BrowserController {
         if deferredWindowRestore {
@@ -215,12 +247,14 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
         if result.selectedWindowURL == "about:blank" { result.openLocationAction(nil) }
         return result
     }
-    private func save(_ state:BrowserSession,from id:String) throws {
-        guard let source = controllers.first(where: { $0.windowID == id }), let base = baselines[id] else { return }
-        guard base != state else { return }
+    private func save(_ state:BrowserSession,from id:String,completion:((Error?) -> Void)? = nil) throws {
+        guard let source = controllers.first(where: { $0.windowID == id }), let base = baselines[id], base != state else {
+            completion?(nil)
+            return
+        }
+        let snapshot: BrowserSession
         if source.windowKind == .normal && !source.isPrivateWindow {
-            let merged = try BrowserSession.merging(base:base,incoming:state,latest:sharedSession)
-            try store.save(merged); sharedSession = merged
+            snapshot = try BrowserSession.merging(base:base,incoming:state,latest:sharedSession)
         } else {
             // Explicit global preference edits may persist; private URLs, tabs,
             // cookies, archives and site preferences never enter the regular state.
@@ -245,10 +279,23 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
                     if previous.archiveAfterHours != profile.archiveAfterHours { updated.profiles[i].archiveAfterHours = profile.archiveAfterHours }
                 }
             }
-            if updated != sharedSession { try store.save(updated); sharedSession = updated }
+            snapshot = updated
+        }
+        if snapshot != sharedSession {
+            if let completion {
+                store.saveInBackground(snapshot) { error in
+                    completion(error)
+                    if error == nil { Task { @MainActor in ArcSync.shared.localChanged() } }
+                }
+            } else {
+                try store.save(snapshot)
+                Task { @MainActor in ArcSync.shared.localChanged() }
+            }
+            sharedSession = snapshot
+        } else {
+            completion?(nil)
         }
         baselines[id] = state
-        Task { @MainActor in ArcSync.shared.localChanged() }
         publishTask?.cancel()
         let task = DispatchWorkItem { [weak self] in self?.publish() }; publishTask = task
         DispatchQueue.main.async(execute:task)
@@ -274,8 +321,74 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
             item.receiveSharedSession(sharedSession); baselines[item.windowID] = item.windowSession
         }
         publishStandaloneNavigation()
-        if sharedSession != before { do { try store.save(sharedSession); Task { @MainActor in ArcSync.shared.localChanged() } } catch { NSLog("Browser shared session save failed: %@",error.localizedDescription) } }
+        if sharedSession != before {
+            store.saveInBackground(sharedSession) { error in
+                if let error { NSLog("Browser shared session save failed: %@",error.localizedDescription) }
+                else { Task { @MainActor in ArcSync.shared.localChanged() } }
+            }
+        }
         persistWindows()
+    }
+    private func showSessionRecovery(from source:BrowserController) {
+        guard !sessionRecoveryInProgress, !quitting, source.windowKind == .normal,
+              !source.isPrivateWindow, source.window.attachedSheet == nil else { return }
+        sessionRecoveryInProgress = true
+        let store = self.store
+        DispatchQueue.global(qos:.userInitiated).async { [weak self,weak source] in
+            let result = Result { try store.recoverySnapshots() }
+            DispatchQueue.main.async { [weak self,weak source] in
+                guard let self else { return }
+                guard let source, self.controllers.contains(where:{ $0 === source }),
+                      !self.quitting, !source.isClosingWindow, source.window.attachedSheet == nil else {
+                    self.sessionRecoveryInProgress = false
+                    return
+                }
+                do {
+                    let snapshots = try result.get()
+                    guard !snapshots.isEmpty else {
+                        self.sessionRecoveryInProgress = false
+                        self.showRecoveryAlert(in:source.window,fr:"Aucune sauvegarde de session disponible",
+                                               en:"No session backup available",detail:"")
+                        return
+                    }
+                    let syncEnabled = self.sharedSession.cloudSyncState?.values.contains { $0.enabled } == true
+                    SessionRecoverySheet(snapshots:snapshots,language:source.menuLanguage,syncEnabled:syncEnabled)
+                        .show(in:source.window) { [weak self,weak source] snapshot in
+                            guard let self else { return }
+                            self.sessionRecoveryInProgress = false
+                            guard let snapshot, let source, !self.quitting, !source.isClosingWindow else { return }
+                            do { try self.restoreSession(snapshot,from:source) }
+                            catch { self.showRecoveryAlert(in:source.window,fr:"Impossible de restaurer les onglets",
+                                                           en:"Could not restore tabs",detail:error.localizedDescription) }
+                        }
+                } catch {
+                    self.sessionRecoveryInProgress = false
+                    self.showRecoveryAlert(in:source.window,fr:"Impossible de lire les sauvegardes",
+                                           en:"Could not read the session backups",detail:error.localizedDescription)
+                }
+            }
+        }
+    }
+    private func restoreSession(_ snapshot:SessionRecoverySnapshot,from source:BrowserController) throws {
+        let current = try mergingPendingWindowEdits(into:sharedSession)
+        let restored = try store.restoreNavigation(snapshot,preserving:current)
+        publishTask?.cancel()
+        sharedSession = restored
+        for item in controllers where item.windowKind == .normal && !item.isPrivateWindow && !item.isClosingWindow {
+            item.receiveSharedSession(restored,keepingWindowSelection:item !== source)
+            baselines[item.windowID] = item.windowSession
+        }
+        publishStandaloneNavigation()
+        buildMenu()
+        persistWindows()
+        Task { @MainActor in ArcSync.shared.localChanged() }
+    }
+    private func showRecoveryAlert(in window:NSWindow?,fr:String,en:String,detail:String) {
+        let alert = NSAlert()
+        alert.messageText = sharedSession.language == "en" ? en : fr
+        alert.informativeText = detail
+        if let window, window.attachedSheet == nil { alert.beginSheetModal(for:window) }
+        else { alert.runModal() }
     }
     private func publishStandaloneNavigation() {
         for item in controllers where (item.windowKind != .normal || item.isPrivateWindow) && !item.isClosingWindow {
@@ -285,8 +398,10 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
                 baselines[item.windowID]?.themeAppearance = sharedSession.themeAppearance
             }
             item.refreshPrivateSidebarLayout()
-            item.receiveTabPreviews(sharedSession.tabPreviewsEnabled)
-            baselines[item.windowID]?.tabPreviewsEnabled = sharedSession.tabPreviewsEnabled
+            if item.settingsUtilityProfile == nil {
+                item.receiveTabPreviews(sharedSession.tabPreviewsEnabled)
+                baselines[item.windowID]?.tabPreviewsEnabled = sharedSession.tabPreviewsEnabled
+            }
             baselines[item.windowID]?.interfaceStyle = sharedSession.interfaceStyle
             for local in item.windowSession.profiles {
                 let regular = privateOrigins[local.id] ?? local.id
@@ -376,9 +491,17 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
-    private func persistWindows() {
+    private func writeWindows() throws {
         guard booted, !deferredWindowRestore else { return }
-        do { try WindowPersistence(directory:store.directory).save(controllers) }
+        let records = controllers.filter {
+            !$0.isPrivateWindow && $0.windowKind != .compact && !$0.isClosingWindow
+        }.map(BrowserWindowRecord.init)
+        guard records != persistedWindowRecords else { return }
+        try WindowPersistence(directory:store.directory).save(records)
+        persistedWindowRecords = records
+    }
+    private func persistWindows() {
+        do { try writeWindows() }
         catch { NSLog("Browser window state save failed: %@",error.localizedDescription) }
     }
     func requestQuit(onRelaunchCancelled: (() -> Void)? = nil) {
@@ -386,11 +509,21 @@ final class NativeAppDelegate: NSObject, NSApplicationDelegate {
         publishTask?.cancel(); publish()
         for item in controllers {
             if !item.prepareToQuit() {
+                BrowserUpdates.shared.sidebar.restartCancelled()
                 controllers.forEach { $0.resumeAfterCancelledQuit() }; onRelaunchCancelled?(); return
             }
         }
+        do {
+            try store.save(sharedSession)
+            try writeWindows()
+        } catch {
+            BrowserUpdates.shared.sidebar.restartCancelled()
+            controllers.forEach { $0.resumeAfterCancelledQuit() }; onRelaunchCancelled?()
+            showRecoveryAlert(in:controller?.window,fr:"Impossible d’enregistrer la session",en:"Could not save the session",detail:error.localizedDescription)
+            return
+        }
         cancelledOnboardingRelaunch = onRelaunchCancelled
-        persistWindows(); quitting = true; handoff.invalidate(); webAuthentication.cancelAll(); BrowserEngine.requestQuit()
+        quitting = true; handoff.invalidate(); webAuthentication.cancelAll(); BrowserEngine.requestQuit()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationDockMenu(_ sender:NSApplication) -> NSMenu? {

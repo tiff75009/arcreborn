@@ -16,7 +16,7 @@ struct ProfileSettingsLink {
         .init(id:"passwords",fr:"Mots de passe",en:"Passwords",symbol:"key.fill",address:"arc://password-manager/passwords",color:.systemGreen),
         .init(id:"payments",fr:"Cartes et moyens de paiement",en:"Cards and payment methods",symbol:"creditcard.fill",address:"arc://settings/payments",color:.systemYellow),
         .init(id:"notifications",fr:"Notifications",en:"Notifications",symbol:"bell.fill",address:"arc://settings/content/notifications",color:.systemOrange),
-        .init(id:"clearData",fr:"Effacer les données de navigation",en:"Clear browsing data",symbol:"trash.fill",address:"arc://settings/privacy",color:.systemRed)
+        .init(id:"clearData",fr:"Effacer les données de navigation",en:"Clear browsing data",symbol:"trash.fill",address:"arc://settings/clearBrowserData",color:.systemRed)
     ]
 }
 

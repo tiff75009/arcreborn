@@ -31,7 +31,7 @@ private final class CaptureActionPanel: NSVisualEffectView, NSTextFieldDelegate 
     var sizeChanged:(()->Void)?
     var preferredHeight:CGFloat { CGFloat(rows.filter { !$0.isHidden }.count)*46+132 }
     override var isFlipped:Bool { true }
-    init(image:NSImage,fr:Bool,action:@escaping (String)->Void) {
+    init(image:NSImage,fr:Bool,privateWindow:Bool,action:@escaping (String)->Void) {
         super.init(frame:.zero); material = .popover; blendingMode = .withinWindow; state = .active; appearance = NSAppearance(named:.darkAqua)
         wantsLayer = true; layer?.cornerRadius = 19; layer?.masksToBounds = true
         layer?.borderWidth = 0.7; layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
@@ -47,10 +47,12 @@ private final class CaptureActionPanel: NSVisualEffectView, NSTextFieldDelegate 
         search.isBordered = false; search.drawsBackground = false; search.focusRingType = .none; search.delegate = self; search.textColor = .white
         let field = CaptureSurface(frame:CGRect(x:12,y:74,width:312,height:36)); field.wantsLayer = true; field.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.07).cgColor; field.layer?.cornerRadius = 9
         search.frame = CGRect(x:12,y:8,width:288,height:22); field.addSubview(search); addSubview(field)
-        let actions:[(String,String,String)] = [
-            ("library",fr ? "Enregistrer dans la bibliothèque" : "Save to Library","photo.on.rectangle"),
-            ("copy",fr ? "Copier" : "Copy","doc.on.doc"),
-            ("save",fr ? "Enregistrer sous…" : "Save As…","square.and.arrow.down"),
+        let library = ("library", privateWindow ?
+            (fr ? "Ajouter à la bibliothèque commune" : "Save to Shared Library") :
+            (fr ? "Enregistrer dans la bibliothèque" : "Save to Library"), "photo.on.rectangle")
+        let copy = ("copy",fr ? "Copier" : "Copy","doc.on.doc")
+        let save = ("save",fr ? "Enregistrer sous…" : "Save As…","square.and.arrow.down")
+        let actions = (privateWindow ? [save,copy,library] : [library,copy,save]) + [
             ("message",fr ? "Envoyer via Messages…" : "Send via Messages…","message"),
             ("share",fr ? "Partager…" : "Share…","square.and.arrow.up"),
             ("edit",fr ? "Modifier la capture" : "Edit capture","pencil.tip.crop.circle"),
@@ -312,6 +314,7 @@ final class PageCapture: NSObject {
     private weak var parent:NSWindow?
     private weak var page:NSView?
     private let fr:Bool
+    private let privateWindow:Bool
     private var overlay:CaptureOverlay?
     private var panel:CaptureActionPanel?
     private var editor:CaptureEditor?
@@ -335,7 +338,10 @@ final class PageCapture: NSObject {
     var notice:((String)->Void)?
     var failed:((String)->Void)?
     var closed:(()->Void)?
-    init(tabID:String,engine:BrowserEngine,window:NSWindow,language:String) { self.tabID = tabID; self.engine = engine; parent = window; fr = language == "fr"; super.init() }
+    init(tabID:String,engine:BrowserEngine,window:NSWindow,language:String,privateWindow:Bool = false) {
+        self.tabID = tabID; self.engine = engine; parent = window; fr = language == "fr"; self.privateWindow = privateWindow
+        super.init()
+    }
     func start(fullPage:Bool = false) {
         guard !ended, let parent, let root = parent.contentView, let page = engine.captureView(forTab:tabID), page.window === parent, !page.isHiddenOrHasHiddenAncestor else { close(); return }
         self.page = page; if monitor == nil { previousResponder = parent.firstResponder }
@@ -456,7 +462,7 @@ final class PageCapture: NSObject {
     private func showActions() {
         guard let overlay, let image = document?.rendered() else { return }
         editor?.removeFromSuperview(); editor = nil; panel?.removeFromSuperview()
-        let panel = CaptureActionPanel(image:image,fr:fr) { [weak self] action in self?.perform(action) }; self.panel = panel
+        let panel = CaptureActionPanel(image:image,fr:fr,privateWindow:privateWindow) { [weak self] action in self?.perform(action) }; self.panel = panel
         panel.sizeChanged = { [weak self] in self?.layoutPanels() }
         overlay.addSubview(panel); layoutPanels(); animateIn(panel); panel.focus()
     }

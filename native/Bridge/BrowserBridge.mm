@@ -146,6 +146,16 @@ class SiteCompletion : public CefCompletionCallback {
   void (^done_)(BOOL);
   IMPLEMENT_REFCOUNTING(SiteCompletion);
 };
+static NSString *SitePermissionValue(cef_content_setting_values_t value) {
+  switch (value) {
+    case CEF_CONTENT_SETTING_VALUE_ALLOW: return @"allow";
+    case CEF_CONTENT_SETTING_VALUE_BLOCK: return @"block";
+    case CEF_CONTENT_SETTING_VALUE_ASK: return @"ask";
+    case CEF_CONTENT_SETTING_VALUE_SESSION_ONLY: return @"session";
+    case CEF_CONTENT_SETTING_VALUE_DEFAULT: return @"default";
+    default: return @"unavailable";
+  }
+}
 // VisitUrlCookies includes domain cookies and HttpOnly cookies for this URL.
 // Deletion is limited to those cookies; other hosts and profiles are untouched.
 class SiteCookieVisitor : public CefCookieVisitor {
@@ -336,6 +346,15 @@ static std::map<std::string, bool> tabVisibility;
 static std::string rootCache;
 static bool running = false;
 static bool quitting = false;
+static CefRefPtr<CefBrowser> BrowserForSiteTarget(NSString *tabID, NSString *address, NSString *profileID) {
+  auto tab = browsers.find(tabID.UTF8String);
+  auto profile = profiles.find(profileID.UTF8String);
+  if (quitting || tab == browsers.end() || profile == profiles.end() || !tab->second->IsValid()) return nullptr;
+  auto frame = tab->second->GetMainFrame();
+  auto context = tab->second->GetHost()->GetRequestContext();
+  return frame && context && context->IsSame(profile->second) &&
+      frame->GetURL().ToString() == address.UTF8String ? tab->second : nullptr;
+}
 static NSString *Str(const CefString& value) { return [NSString stringWithUTF8String:value.ToString().c_str()] ?: @""; }
 static CefString CefStr(NSString *value) { return CefString(value.UTF8String ?: ""); }
 #include "LocalDocuments.inc"
@@ -817,6 +836,8 @@ class NativeClient : public CefClient,
     ForgetPageTranslation(tabID_);
     ++favicon_->generation;
     favicon_->candidates.clear();
+    if ([engine_.delegate respondsToSelector:@selector(browserSiteDocumentChanged:)])
+      [engine_.delegate browserSiteDocumentChanged:tabID_];
   }
   void OnFaviconURLChange(CefRefPtr<CefBrowser> browser, const std::vector<CefString>& icon_urls) override {
     CEF_REQUIRE_UI_THREAD();
@@ -1754,9 +1775,32 @@ static bool ChangeDownloadPreference(const char* key, CefRefPtr<CefValue> value)
   CefRefPtr<CaptureElementRequest> request = new CaptureElementRequest(completion);
   request->Start(browser->second,point);
 }
-- (void)clearCacheForTab:(NSString *)tabID completion:(void (^)(BOOL))completion {
-  auto i = browsers.find(tabID.UTF8String); if (i == browsers.end()) { completion(NO); return; }
-  i->second->GetHost()->GetRequestContext()->ClearHttpCache(new SiteCompletion(completion));
+- (BOOL)siteMatchesTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID {
+  CEF_REQUIRE_UI_THREAD();
+  return BrowserForSiteTarget(tabID,address,profileID) != nullptr;
+}
+- (NSDictionary<NSString *, id> *)sitePermissionsForTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID {
+  CEF_REQUIRE_UI_THREAD();
+  auto browser = BrowserForSiteTarget(tabID,address,profileID);
+  CefURLParts parts;
+  if (!browser || !CefParseURL(CefStr(address),parts)) return nil;
+  const auto scheme = CefString(&parts.scheme).ToString();
+  if (scheme != "http" && scheme != "https") return nil;
+  const CefString origin(&parts.origin);
+  auto context = browser->GetHost()->GetRequestContext();
+  return @{
+    @"camera": SitePermissionValue(context->GetContentSetting(origin,origin,CEF_CONTENT_SETTING_TYPE_MEDIASTREAM_CAMERA)),
+    @"microphone": SitePermissionValue(context->GetContentSetting(origin,origin,CEF_CONTENT_SETTING_TYPE_MEDIASTREAM_MIC)),
+    @"location": SitePermissionValue(context->GetContentSetting(origin,origin,CEF_CONTENT_SETTING_TYPE_GEOLOCATION)),
+    @"notifications": SitePermissionValue(context->GetContentSetting(origin,origin,CEF_CONTENT_SETTING_TYPE_NOTIFICATIONS)),
+    @"capturingMedia": @(capturingTabs.count(tabID.UTF8String) != 0)
+  };
+}
+- (void)clearCacheForTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID completion:(void (^)(BOOL))completion {
+  CEF_REQUIRE_UI_THREAD();
+  auto browser = BrowserForSiteTarget(tabID,address,profileID);
+  if (!browser) { completion(NO); return; }
+  browser->GetHost()->GetRequestContext()->ClearHttpCache(new SiteCompletion(completion));
 }
 - (void)exitPageFullscreen:(NSString *)tabID {
   auto tab = browsers.find(tabID.UTF8String);
@@ -1768,12 +1812,13 @@ static bool ChangeDownloadPreference(const char* key, CefRefPtr<CefValue> value)
   auto params = CefDictionaryValue::Create(); params->SetBool("ignore", suppressed);
   i->second->GetHost()->ExecuteDevToolsMethod(0, "Input.setIgnoreInputEvents", params);
 }
-- (void)clearCookiesForTab:(NSString *)tabID completion:(void (^)(BOOL))completion {
-  auto i = browsers.find(tabID.UTF8String); if (i == browsers.end()) { completion(NO); return; }
-  NSString *address = [NSString stringWithUTF8String:i->second->GetMainFrame()->GetURL().ToString().c_str()];
+- (void)clearCookiesForTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID completion:(void (^)(BOOL))completion {
+  CEF_REQUIRE_UI_THREAD();
+  auto browser = BrowserForSiteTarget(tabID,address,profileID);
+  if (!browser) { completion(NO); return; }
   NSURL *url = [NSURL URLWithString:address];
   if (!url.host.length || !([url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"])) { completion(NO); return; }
-  auto manager = i->second->GetHost()->GetRequestContext()->GetCookieManager(nullptr);
+  auto manager = browser->GetHost()->GetRequestContext()->GetCookieManager(nullptr);
   if (!manager) { completion(NO); return; }
   CefRefPtr<SiteCookieVisitor> visitor = new SiteCookieVisitor(manager, completion);
   visitor->accepted = manager->VisitUrlCookies(CefStr(address), true, visitor);

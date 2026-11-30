@@ -16,6 +16,7 @@ final class WindowBrowserEngine: BrowserEngine, BrowserEngineDelegate {
     }
     override func history(forTab id:String,address:String) -> Data? { bridge.history(forTab:rendererID(id),address:address) }
     func browserWillClose(_ id:String) { receiver?.browserWillClose?(logical(id)) }
+    func browserSiteDocumentChanged(_ id:String) { receiver?.browserSiteDocumentChanged?(logical(id)) }
     override func navigateTab(_ id:String,url:String) { bridge.navigateTab(rendererID(id),url:url) }
     override func resizeTab(_ id:String,container:NSView) { bridge.resizeTab(rendererID(id),container:container) }
     override func setTab(_ id:String,visible:Bool) { bridge.setTab(rendererID(id),visible:visible) }
@@ -54,8 +55,18 @@ final class WindowBrowserEngine: BrowserEngine, BrowserEngineDelegate {
     override func captureView(forTab id:String) -> NSView? { bridge.captureView(forTab:rendererID(id)) }
     override func captureElement(at point:NSPoint,forTab id:String,completion:@escaping ([AnyHashable:Any]?)->Void) { bridge.captureElement(at:point,forTab:rendererID(id),completion:completion) }
     override func setPageInputSuppressed(_ value:Bool,forTab id:String) { bridge.setPageInputSuppressed(value,forTab:rendererID(id)) }
-    override func clearCache(forTab id:String,completion:@escaping (Bool)->Void) { bridge.clearCache(forTab:rendererID(id),completion:completion) }
-    override func clearCookies(forTab id:String,completion:@escaping (Bool)->Void) { bridge.clearCookies(forTab:rendererID(id),completion:completion) }
+    override func siteMatches(tab id:String,address:String,profile:String) -> Bool {
+        bridge.siteMatches(tab:rendererID(id),address:address,profile:profile)
+    }
+    override func sitePermissions(tab id:String,address:String,profile:String) -> [String:Any]? {
+        bridge.sitePermissions(tab:rendererID(id),address:address,profile:profile)
+    }
+    override func clearCache(forTab id:String,address:String,profile:String,completion:@escaping (Bool)->Void) {
+        bridge.clearCache(forTab:rendererID(id),address:address,profile:profile,completion:completion)
+    }
+    override func clearCookies(forTab id:String,address:String,profile:String,completion:@escaping (Bool)->Void) {
+        bridge.clearCookies(forTab:rendererID(id),address:address,profile:profile,completion:completion)
+    }
     override func respondToPasswordPrompt(_ request:UInt64,tab:String,action:Int) -> Bool { bridge.respondToPasswordPrompt(request,tab:rendererID(tab),action:action) }
     func browserPasswordPrompt(_ id:String,request:UInt64,origin:String,username:String,kind:Int) { receiver?.browserPasswordPrompt?(logical(id),request:request,origin:origin,username:username,kind:kind) }
     // Profile/global operations do not contain a tab ID and use the shared bridge implementation.

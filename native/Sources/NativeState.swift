@@ -477,18 +477,57 @@ func settingsPageURL(_ input: String) -> URL? {
     guard ["settings","password-manager"].contains(parts.host?.lowercased() ?? "") else { return nil }
     parts.scheme = "chrome"; parts.host = parts.host?.lowercased()
     if parts.path.isEmpty { parts.path = "/" }
+    if parts.host == "settings", parts.path == "/content/siteDetails" {
+        if let site = parts.queryItems?.first(where:{ $0.name == "site" })?.value,
+           let normalized = siteSettingsURL(for:site) { return normalized }
+        return URL(string:"chrome://settings/content/siteDetails")
+    }
+    return parts.url
+}
+
+func webOrigin(for address:String) -> URL? {
+    guard var parts = URLComponents(string:address), let scheme = parts.scheme?.lowercased(),
+          ["http","https"].contains(scheme), let host = parts.host, !host.isEmpty,
+          isAllowedBrowserURL(address) else { return nil }
+    parts.scheme = scheme; parts.host = host.lowercased()
+    if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
+    parts.path = ""; parts.query = nil; parts.fragment = nil
     return parts.url
 }
 
 func siteSettingsURL(for site: String) -> URL? {
-    guard isAllowedBrowserURL(site), let source = URL(string:site),
-          ["http","https"].contains(source.scheme?.lowercased() ?? "") else { return nil }
+    guard let origin = webOrigin(for:site) else { return nil }
     var parts = URLComponents(string:"chrome://settings/content/siteDetails")!
-    parts.queryItems = [URLQueryItem(name:"site",value:site)]
-    // Chromium reads this with URLSearchParams, where a bare '+' means a space.
+    parts.queryItems = [URLQueryItem(name:"site",value:origin.absoluteString)]
     parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
-    guard let url = parts.url, isAllowedBrowserURL(url.absoluteString) else { return nil }
-    return url
+    return parts.url
+}
+
+struct SiteActionTarget: Equatable {
+    let tabID: String
+    let profileID: String
+    let address: String
+}
+
+extension BrowserSession {
+    func siteActionTarget(for tabID:String) -> SiteActionTarget? {
+        guard let tab = tabs.first(where:{ $0.id == tabID }), let profile = profile(forSpace:tab.spaceID) else { return nil }
+        return SiteActionTarget(tabID:tab.id,profileID:profile.id,address:tab.url)
+    }
+
+    mutating func normalizeSiteSettingsAddresses() {
+        func normalized(_ tab:NativeTab) -> NativeTab {
+            guard tab.url.range(of:"://settings/",options:.caseInsensitive) != nil,
+                  URLComponents(string:tab.url)?.path == "/content/siteDetails",
+                  let url = settingsPageURL(tab.url), url.absoluteString != tab.url else { return tab }
+            var result = tab
+            result.url = url.absoluteString
+            result.archivedNavigation = nil
+            return result
+        }
+        tabs = tabs.map(normalized)
+        closedTabs = closedTabs.map(normalized)
+    }
 }
 
 func browserDisplayAddress(_ address: String) -> String {
@@ -589,14 +628,25 @@ enum SessionStoreError: LocalizedError {
 }
 
 /// Calls are serialized by a lock; writes use a same-directory temporary and an atomic rename.
+struct SessionRecoverySnapshot {
+    enum Source { case backup, beforeRestore }
+    let source: Source
+    let date: Date
+    let session: BrowserSession
+}
+
 final class SessionStore {
     let directory: URL
     let fileURL: URL
     let backupURL: URL
     private(set) var recoveryNotice: String?
-    private let lock = NSLock()
+    private let diskQueue = DispatchQueue(label:"local.browser.session-store",qos:.utility)
+    private let schedulingLock = NSLock()
+    private var scheduledWrite: DispatchWorkItem?
+    private var writeRevision: UInt64 = 0
     private let manager = FileManager.default
     private let maximumBytes = 32 * 1024 * 1024
+    private let returnPointPrefix = "session.before-restore-"
     var saveHandler: ((BrowserSession) throws -> Void)?
     var memoryOnly = false
 
@@ -607,7 +657,10 @@ final class SessionStore {
     }
 
     func load() throws -> BrowserSession? {
-        lock.lock(); defer { lock.unlock() }
+        try diskQueue.sync { try loadFromDisk() }
+    }
+
+    private func loadFromDisk() throws -> BrowserSession? {
         try prepare()
         if let data = try read(fileURL) {
             if let state = decode(data) { return state }
@@ -627,16 +680,127 @@ final class SessionStore {
     }
 
     func save(_ state: BrowserSession) throws {
+        if saveHandler != nil || memoryOnly {
+            guard state.validated() else { throw SessionStoreError.invalidState }
+            try saveHandler?(state)
+            return
+        }
+        try commit { try write(encode(state)) }
+    }
+
+    func saveInBackground(_ state: BrowserSession, completion: @escaping (Error?) -> Void) {
+        schedulingLock.lock()
+        defer { schedulingLock.unlock() }
+        writeRevision &+= 1
+        let revision = writeRevision
+        scheduledWrite?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let result = Result { try self.write(self.encode(state)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.schedulingLock.lock()
+                let current = self.writeRevision == revision
+                if current { self.scheduledWrite = nil }
+                self.schedulingLock.unlock()
+                guard current else { return }
+                switch result {
+                case .success: completion(nil)
+                case .failure(let error): completion(error)
+                }
+            }
+        }
+        scheduledWrite = task
+        diskQueue.async(execute:task)
+    }
+
+    func recoverySnapshots() throws -> [SessionRecoverySnapshot] {
+        try diskQueue.sync {
+            try prepare()
+            let sources = [(backupURL, SessionRecoverySnapshot.Source.backup)] +
+                (try returnPointURLs().prefix(3).map { ($0, .beforeRestore) })
+            return sources.compactMap { url, source in
+                guard let data = try? read(url), let session = decode(data),
+                      let date = try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate else { return nil }
+                return SessionRecoverySnapshot(source:source,date:date,session:session)
+            }.sorted { $0.date > $1.date }
+        }
+    }
+
+    func restoreNavigation(_ snapshot: SessionRecoverySnapshot, preserving current: BrowserSession) throws -> BrowserSession {
+        var restored = current
+        let referencedProfiles = Set(snapshot.session.spaces.map(\.profileID))
+        let currentProfiles = Set(current.profiles.map(\.id))
+        restored.profiles += snapshot.session.profiles.filter {
+            referencedProfiles.contains($0.id) && !currentProfiles.contains($0.id)
+        }.map { NativeProfile(id:$0.id,name:$0.name) }
+        restored.spaces = snapshot.session.spaces
+        restored.tabs = snapshot.session.tabs
+        restored.folders = snapshot.session.folders
+        restored.closedTabs = snapshot.session.closedTabs
+        restored.activeSpaceID = snapshot.session.activeSpaceID
+        restored.splitGroups = snapshot.session.splitGroups
+        restored.normalizeFavoriteTabs()
+        restored.repairTabSelections()
+        restored.normalizeSplits()
+        return try commit {
+            let data = try encode(restored)
+            let previous = try encode(current)
+            try prepare()
+            let point = directory.appendingPathComponent(returnPointPrefix + UUID().uuidString + ".json")
+            try atomicWrite(previous,to:point)
+            do { try write(data) }
+            catch {
+                try? manager.removeItem(at:point)
+                throw error
+            }
+            if let points = try? returnPointURLs() {
+                for old in points.dropFirst(3) { try? manager.removeItem(at:old) }
+            }
+            return restored
+        }
+    }
+
+    private func returnPointURLs() throws -> [URL] {
+        try manager.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey])
+            .compactMap { url -> (URL,Date)? in
+                let name = url.deletingPathExtension().lastPathComponent
+                guard url.pathExtension == "json", name.hasPrefix(returnPointPrefix),
+                      UUID(uuidString:String(name.dropFirst(returnPointPrefix.count))) != nil,
+                      let values = try? url.resourceValues(forKeys:[.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true, let date = values.contentModificationDate else { return nil }
+                return (url,date)
+            }.sorted { $0.1 > $1.1 }.map { $0.0 }
+    }
+
+    private func commit<T>(_ body: () throws -> T) rethrows -> T {
+        // The committed snapshot supersedes earlier deferred saves. The serial
+        // queue drains each running write before a restore or final save.
+        schedulingLock.lock()
+        defer { schedulingLock.unlock() }
+        let result = try diskQueue.sync(execute:body)
+        writeRevision &+= 1
+        scheduledWrite = nil
+        return result
+    }
+
+    private func encode(_ state: BrowserSession) throws -> Data {
         guard state.validated() else { throw SessionStoreError.invalidState }
-        if let saveHandler { try saveHandler(state); return }
-        if memoryOnly { return }
+        var state = state
+        state.normalizeSiteSettingsAddresses()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(state)
         guard data.count <= maximumBytes else { throw SessionStoreError.oversizedFile }
-        lock.lock(); defer { lock.unlock() }
+        return data
+    }
+
+    private func write(_ data: Data) throws {
         try prepare()
-        if let previous = try read(fileURL), decode(previous) != nil { try atomicWrite(previous, to: backupURL) }
+        if let previous = try read(fileURL) {
+            guard previous != data else { return }
+            if decode(previous) != nil { try atomicWrite(previous,to:backupURL) }
+        }
         try atomicWrite(data, to: fileURL)
     }
 
@@ -645,23 +809,28 @@ final class SessionStore {
         let attributes = try manager.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw SessionStoreError.unsafePath }
     }
-    private func read(_ url: URL) throws -> Data? {
+    private func validateFile(_ url: URL) throws -> Bool {
         do {
             let attributes = try manager.attributesOfItem(atPath: url.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular else { throw SessionStoreError.unsafePath }
             guard (attributes[.size] as? NSNumber)?.intValue ?? Int.max <= maximumBytes else { throw SessionStoreError.oversizedFile }
-            return try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return false }
+    }
+    private func read(_ url: URL) throws -> Data? {
+        guard try validateFile(url) else { return nil }
+        return try Data(contentsOf:url)
     }
     private func decode(_ data: Data) -> BrowserSession? {
         guard var state = try? JSONDecoder().decode(BrowserSession.self, from: data), state.validated() else { return nil }
         if state.currentInterface == .classic, let legacy = state.classicSidebarHidden { state.sidebarHidden = legacy }
         state.classicSidebarHidden = nil
+        state.normalizeSiteSettingsAddresses()
         return state
     }
     private func atomicWrite(_ data: Data, to destination: URL) throws {
         // A symlink is rejected instead of replacing an unexpected destination.
-        _ = try read(destination)
+        _ = try validateFile(destination)
         let temporary = directory.appendingPathComponent(".session-\(UUID().uuidString).tmp")
         guard manager.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw SessionStoreError.unsafePath }
         defer { try? manager.removeItem(at: temporary) }

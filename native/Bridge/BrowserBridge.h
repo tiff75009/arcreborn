@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)browserPasswordPrompt:(NSString *)tabID request:(uint64_t)request origin:(NSString *)origin username:(NSString *)username kind:(NSInteger)kind NS_SWIFT_NAME(browserPasswordPrompt(_:request:origin:username:kind:));
 - (void)browserFindResult:(NSString *)tabID position:(NSInteger)position total:(NSInteger)total NS_SWIFT_NAME(browserFindResult(_:position:total:));
 - (void)browserWillClose:(NSString *)tabID NS_SWIFT_NAME(browserWillClose(_:));
+- (void)browserSiteDocumentChanged:(NSString *)tabID NS_SWIFT_NAME(browserSiteDocumentChanged(_:));
 // Only authentication windows implement this. Consult it before filtering a
 // main-frame navigation so a custom scheme never has to be opened by the OS.
 - (BOOL)browserShouldCancelAuthenticationNavigation:(NSString *)tabID url:(NSString *)url NS_SWIFT_NAME(browserShouldCancelAuthenticationNavigation(_:url:));
@@ -108,8 +109,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)captureElementAtPoint:(NSPoint)point forTab:(NSString *)tabID completion:(void (^)(NSDictionary * _Nullable))completion NS_SWIFT_NAME(captureElement(at:forTab:completion:));
 - (void)setPageInputSuppressed:(BOOL)suppressed forTab:(NSString *)tabID;
 - (void)exitPageFullscreen:(NSString *)tabID NS_SWIFT_NAME(exitPageFullscreen(_:));
-- (void)clearCacheForTab:(NSString *)tabID completion:(void (^)(BOOL))completion;
-- (void)clearCookiesForTab:(NSString *)tabID completion:(void (^)(BOOL))completion;
+- (BOOL)siteMatchesTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID NS_SWIFT_NAME(siteMatches(tab:address:profile:));
+- (NSDictionary<NSString *, id> * _Nullable)sitePermissionsForTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID NS_SWIFT_NAME(sitePermissions(tab:address:profile:));
+- (void)clearCacheForTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID completion:(void (^)(BOOL))completion NS_SWIFT_NAME(clearCache(forTab:address:profile:completion:));
+- (void)clearCookiesForTab:(NSString *)tabID address:(NSString *)address profile:(NSString *)profileID completion:(void (^)(BOOL))completion NS_SWIFT_NAME(clearCookies(forTab:address:profile:completion:));
 - (void)identifyLegacyDownload:(uint32_t)identifier source:(NSString *)source partial:(NSString *)partial profile:(NSString *)profile completion:(void (^)(NSString * _Nullable))completion NS_SWIFT_NAME(identifyLegacyDownload(_:source:partial:profile:completion:));
 - (void)recoverDownload:(NSString *)source originalURL:(NSString *)originalURL guid:(NSString *)guid profile:(NSString *)profile update:(void (^)(NSDictionary<NSString *, id> * _Nullable))update NS_SWIFT_NAME(recoverDownload(_:originalURL:guid:profile:update:));
 - (void)controlDownload:(NSUInteger)identifier action:(NSString *)action NS_SWIFT_NAME(controlDownload(_:action:));

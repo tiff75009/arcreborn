@@ -6,7 +6,7 @@ private final class UpdateTestCanvas:NSView { override var isFlipped:Bool { true
 @main enum SidebarUpdateTests {
     static func main() {
         _ = NSApplication.shared
-        let session = SidebarUpdateSession()
+        let session = SidebarUpdateSession(restartGracePeriod:0.02)
         var downloads = 0, installs = 0, retries = 0
         session.offer(ready:false) { downloads += 1; session.downloading(0.1) }
         session.activate(); session.activate()
@@ -14,9 +14,20 @@ private final class UpdateTestCanvas:NSView { override var isFlipped:Bool { true
         session.preparing(0.5)
         session.ready { installs += 1; session.installing() }
         precondition(installs == 1 && session.phase == .installing,"one explicit click completes the Sparkle flow")
-        session.awaitingTermination { retries += 1 }
+        session.installing { retries += 1 }
+        session.restartCancelled()
+        precondition(session.phase == .restartCancelled && session.actionable)
         session.activate(); session.activate()
-        precondition(retries == 1 && !session.actionable,"beforeunload retries are explicit and single use")
+        precondition(retries == 1 && !session.actionable,"one click starts exactly one attempt")
+        session.restartCancelled()
+        precondition(session.phase == .restartCancelled && session.actionable,"a second cancellation restores the retry action")
+        session.activate()
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.1))
+        precondition(retries == 2 && session.phase == .awaitingRestart && session.actionable,"a silent retry returns to the pending state")
+        session.activate()
+        session.installing()
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.1))
+        precondition(retries == 3 && session.phase == .installing && !session.actionable,"the timer stops once Sparkle acknowledges termination")
         session.finish(); session.ready { installs += 1 }
         precondition(installs == 1 && session.phase == .ready,"a finished session cannot authorize a subsequent update")
         session.finish(); session.activate(); precondition(installs == 1)
@@ -94,6 +105,8 @@ private final class UpdateTestCanvas:NSView { override var isFlipped:Bool { true
         precondition(card.accessibilityValue() == nil && labels(card).contains("Redémarrage…"))
         update(.awaitingRestart)
         precondition(labels(card).contains("Redémarrage en attente"))
+        update(.restartCancelled)
+        precondition(labels(card).contains("Redémarrage reporté") && buttons(card).contains { $0.title == "Réessayer le redémarrage" && $0.isEnabled })
         update()
         precondition(labels(card).contains("Nouvelle version disponible") && card.accessibilityValue() == nil)
         card.setExpanded(true,animated:false)

@@ -23,7 +23,7 @@ extension ASWebAuthenticationSessionRequest: BrowserAuthenticationRequest {
 
 final class BrowserWebAuthentication: NSObject, ASWebAuthenticationSessionWebBrowserSessionHandling {
     private var sessions: [UUID: AuthenticationSession] = [:]
-    private var regularProfile: (() -> String?)?
+    private var regularProfile: (() -> NativeProfile?)?
 
     var launchedForAuthentication: Bool {
         !sessions.isEmpty || ASWebAuthenticationSessionWebBrowserSessionManager.shared.wasLaunchedByAuthenticationServices
@@ -55,7 +55,7 @@ final class BrowserWebAuthentication: NSObject, ASWebAuthenticationSessionWebBro
         if let regularProfile { session.start(regularProfile:regularProfile()) }
     }
 
-    func engineReady(regularProfile: @escaping () -> String?) {
+    func engineReady(regularProfile: @escaping () -> NativeProfile?) {
         self.regularProfile = regularProfile
         for session in Array(sessions.values) { session.start(regularProfile:regularProfile()) }
     }
@@ -77,6 +77,7 @@ private final class AuthenticationSession: NSObject, BrowserEngineDelegate, NSWi
     private let engine = BrowserEngine()
     private let rootID = UUID().uuidString
     private var privateProfile: String?
+    private var profileName: String?
     private var windows: [String: AuthenticationWindow] = [:]
     private var result: Result<URL, Error>?
 
@@ -87,16 +88,16 @@ private final class AuthenticationSession: NSObject, BrowserEngineDelegate, NSWi
         engine.delegate = self
     }
 
-    func start(regularProfile: String?) {
+    func start(regularProfile: NativeProfile?) {
         guard result == nil, windows.isEmpty else { return }
         guard let regularProfile else { cancel(); return }
         if request.shouldUseEphemeralSession {
             let fresh = "auth-" + UUID().uuidString
             guard engine.registerPrivateProfile(fresh) else { finish(.failure(URLError(.resourceUnavailable))); return }
             privateProfile = fresh
-        }
+        } else { profileName = regularProfile.name }
         let window = makeWindow(id:rootID)
-        guard engine.createTab(rootID, profile:privateProfile ?? regularProfile, url:request.url.absoluteString,
+        guard engine.createTab(rootID, profile:privateProfile ?? regularProfile.id, url:request.url.absoluteString,
                                container:window.contentView!) else {
             removeWindow(rootID)
             finish(.failure(URLError(.cannotLoadFromNetwork)))
@@ -114,7 +115,7 @@ private final class AuthenticationSession: NSObject, BrowserEngineDelegate, NSWi
         if request.shouldUseEphemeralSession {
             window.title = english ? "Private Sign In" : "Connexion privée"
         } else {
-            window.title = english ? "Sign In" : "Connexion"
+            window.title = (english ? "Sign In" : "Connexion") + (profileName.map { " · " + $0 } ?? "")
         }
         window.identifier = NSUserInterfaceItemIdentifier(id)
         window.isReleasedWhenClosed = false

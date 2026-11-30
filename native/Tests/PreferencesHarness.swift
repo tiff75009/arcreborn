@@ -10,7 +10,7 @@ import AppKit
         guard let path = ProcessInfo.processInfo.environment["BROWSER_NATIVE_TEST_DATA"], path.contains("preferences-check") else { fatalError("Isolated preferences fixture only") }
         let root = URL(fileURLWithPath:path); try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
         let links = ProfileSettingsLink.all
-        check(links.map(\.address) == ["arc://settings/privacy","arc://password-manager/passwords","arc://settings/payments","arc://settings/content/notifications","arc://settings/privacy"],"five requested profile destinations")
+        check(links.map(\.address) == ["arc://settings/privacy","arc://password-manager/passwords","arc://settings/payments","arc://settings/content/notifications","arc://settings/clearBrowserData"],"five requested profile destinations")
         for item in links {
             let url = browserURL(item.address)!
             check(url.scheme == "chrome" && isAllowedBrowserURL(url.absoluteString) && browserDisplayAddress(url.absoluteString) == item.address,"internal route \(item.id)")
@@ -19,19 +19,16 @@ import AppKit
             check(settingsPageURL(invalid) == nil && !isAllowedBrowserURL(invalid),"reject unsupported internal authority")
         }
         var state = BrowserSession.fresh(language:"fr"); state.onboardingComplete = true
-        let sourceProfile = state.profiles[0].id, sourceSpace = state.activeSpaceID
         let sourceTab = state.createTab(url:"https://example.com/")
         let other = NativeProfile(id:UUID().uuidString,name:"Travail")
         state.profiles.append(other)
-        let settingsTab = state.openSettingsPage(links[1].address,profileID:other.id)
-        check(settingsTab != nil && state.spaces.first(where:{$0.id == state.activeSpaceID})?.profileID == other.id,"unused profile receives a space with its own settings tab")
-        check(state.tabs.first(where:{$0.id == sourceTab})?.spaceID == sourceSpace && state.spaces.first(where:{$0.id == sourceSpace})?.profileID == sourceProfile,"source profile and page preserved")
-        state.activeSpaceID = sourceSpace
-        let count = state.spaces.count
-        _ = state.openSettingsPage(links[0].address,profileID:other.id)
-        check(state.spaces.count == count && state.spaces.first(where:{$0.id == state.activeSpaceID})?.profileID == other.id,"selected profile reused instead of active profile")
         let previous = state
-        check(state.openSettingsPage(links[0].address,profileID:"missing") == nil && state == previous,"invalid profile leaves state unchanged")
+        let settings = state.settingsUtilitySession(links[1].address,profileID:other.id)
+        check(settings?.profiles == [other] && settings?.spaces.first?.profileID == other.id,"utility targets a profile with no spaces")
+        check(settings?.tabs.count == 1 && settings?.tabs.first?.url == "chrome://password-manager/passwords","utility loads the selected settings")
+        check(settings?.sidebarHidden == true && settings?.tabPreviewsEnabled == false,"utility opens without a sidebar or tab previews")
+        check(state == previous && state.spaces.first?.selectedTabID == sourceTab,"source tabs and spaces are preserved")
+        check(state.settingsUtilitySession(links[0].address,profileID:"missing") == nil,"reject a missing profile")
         check(state.renameProfile(id:other.id,name:"  Studio  ") && state.profiles.last?.name == "Studio","profile rename keeps identity")
         check(!state.renameProfile(id:other.id,name:"\n"),"empty profile name rejected")
         let restored = try JSONDecoder().decode(BrowserSession.self,from:JSONEncoder().encode(state))
@@ -80,16 +77,20 @@ import AppKit
         let routes = Array(ProfileSettingsLink.all.prefix(4)), advance = root.appendingPathComponent("advance")
         var step = -1, entered = Date()
         let timer = Timer.scheduledTimer(withTimeInterval:0.15,repeats:true) { timer in MainActor.assumeIsolated {
-            guard let controller = delegate.controller else { return }
+            guard let controller = delegate.controllers.first(where:{ $0.windowKind == .normal }) else { return }
             if Date().timeIntervalSince(entered)>25 { check(false,"runtime settings timeout at \(step)") }
             guard step == -1 || (try? String(contentsOf:advance)) == String(step) else { return }
             step += 1; entered = Date()
             if step == routes.count {
-                timer.invalidate(); check(delegate.controllers.count == 1,"settings remain inside one Browser window")
+                timer.invalidate()
+                check(controller.windowSession.tabs.map(\.id) == state.tabs.map(\.id) &&
+                      controller.windowSession.spaces.map(\.id) == state.spaces.map(\.id),"settings stay outside the source tabs and spaces")
                 print("PASS runtime profile settings"); fflush(stdout); delegate.requestQuit(); return
             }
             check(controller.openProfileSettings(routes[step].address,profileID:profile.id),"open native profile route \(routes[step].id)")
-            check(controller.windowSession.spaces.first(where:{$0.id == controller.windowSession.activeSpaceID})?.profileID == profile.id,"runtime tab uses selected profile")
+            let expected = browserURL(routes[step].address)?.absoluteString
+            let utility = delegate.controllers.last(where:{ $0.settingsUtilityProfile == profile.name && $0.selectedWindowURL == expected })
+            check(utility?.windowSession.spaces.first?.profileID == profile.id && utility?.window.isRestorable == false,"runtime settings use the selected profile in a transient window")
             print("ROUTE \(step) \(routes[step].address)"); fflush(stdout)
         } }
         guard BrowserEngine.start(cachePath:root.appendingPathComponent("Chromium").path) else { fatalError("CEF startup") }

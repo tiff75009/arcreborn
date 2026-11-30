@@ -93,6 +93,9 @@ final class SidebarUpdateCard: NSView {
         case .awaitingRestart:
             stageTitle = french ? "Redémarrage en attente" : "Restart pending"
             icon = "pause.circle"
+        case .restartCancelled:
+            stageTitle = french ? "Redémarrage reporté" : "Restart postponed"
+            icon = "pause.circle"
         case .installing:
             stageTitle = french ? "Redémarrage…" : "Restarting…"
             icon = "arrow.clockwise"
@@ -101,7 +104,7 @@ final class SidebarUpdateCard: NSView {
         let percent = fraction.map { "\(Int($0 * 100))" + (french ? " %" : "%") }
         percentage.stringValue = percent ?? ""
         stageIcon.image = icon.flatMap { NSImage(systemSymbolName:$0,accessibilityDescription:nil) }
-        if phase == .awaitingRestart {
+        if phase == .awaitingRestart || phase == .restartCancelled {
             install.title = french ? "Réessayer le redémarrage" : "Retry Restart"
         } else if let stageTitle {
             install.title = stageTitle + (percent.map { " · " + $0 } ?? "")

@@ -1,6 +1,6 @@
 import AppKit
 
-struct BrowserWindowRecord: Codable {
+struct BrowserWindowRecord: Codable, Equatable {
     var kind: BrowserWindowKind
     var standalone: BrowserSession?
     var activeSpaceID: String
@@ -42,6 +42,7 @@ struct BrowserWindowRecord: Codable {
         }
         state.sidebarHidden = state.currentInterface == .classic ? classicSidebarHidden ?? sidebarHidden : sidebarHidden
         state.sidebarWidth = SidebarSizing.clamp(sidebarWidth)
+        state.normalizeSiteSettingsAddresses()
         state.normalizeFavoriteTabs()
         return state.validated() ? state : nil
     }
@@ -56,8 +57,7 @@ struct WindowPersistence {
               let records = try? JSONDecoder().decode([BrowserWindowRecord].self,from:data) else { return [] }
         return Array(records.prefix(20))
     }
-    func save(_ controllers:[BrowserController]) throws {
-        let records = controllers.filter { !$0.isPrivateWindow && $0.windowKind != .compact && !$0.isClosingWindow }.map(BrowserWindowRecord.init)
+    func save(_ records:[BrowserWindowRecord]) throws {
         let data = try JSONEncoder().encode(records)
         guard data.count <= 32*1024*1024 else { throw SessionStoreError.oversizedFile }
         if let values = try? file.resourceValues(forKeys:[.isSymbolicLinkKey]), values.isSymbolicLink == true { throw SessionStoreError.unsafePath }

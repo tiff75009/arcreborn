@@ -8,7 +8,6 @@ final class SidebarUpdateDriver: NSObject, SPUUserDriver {
     let session: SidebarUpdateSession
     private let standard = SPUStandardUserDriver(hostBundle:.main,delegate:nil)
     private var custom = false
-    private var terminationTask: DispatchWorkItem?
     private var received: UInt64 = 0, expected: UInt64 = 0
     var canPresent: () -> Bool = { false }
     init(session: SidebarUpdateSession) { self.session = session; super.init() }
@@ -38,7 +37,7 @@ final class SidebarUpdateDriver: NSObject, SPUUserDriver {
         session.finish(); standard.showUpdateNotFoundWithError(error,acknowledgement:acknowledgement)
     }
     func showUpdaterError(_ error:Error, acknowledgement:@escaping ()->Void) {
-        terminationTask?.cancel(); session.finish(); standard.showUpdaterError(error,acknowledgement:acknowledgement)
+        session.finish(); standard.showUpdaterError(error,acknowledgement:acknowledgement)
     }
     func showDownloadInitiated(cancellation:@escaping ()->Void) {
         received = 0; expected = 0
@@ -64,21 +63,12 @@ final class SidebarUpdateDriver: NSObject, SPUUserDriver {
     }
     func showInstallingUpdate(withApplicationTerminated terminated:Bool, retryTerminatingApplication retry:@escaping ()->Void) {
         guard custom else { standard.showInstallingUpdate(withApplicationTerminated:terminated,retryTerminatingApplication:retry); return }
-        terminationTask?.cancel(); session.installing()
-        // A page's beforeunload may cancel/delay termination. Retain Sparkle's
-        // retry callback instead of forcing the browser process to quit.
-        if !terminated {
-            let task = DispatchWorkItem { [weak self] in
-                self?.session.awaitingTermination(retry:retry)
-            }
-            terminationTask = task
-            DispatchQueue.main.asyncAfter(deadline:.now()+3,execute:task)
-        }
+        session.installing(retry:terminated ? nil : retry)
     }
     func showUpdateInstalledAndRelaunched(_ relaunched:Bool, acknowledgement:@escaping ()->Void) {
-        terminationTask?.cancel(); session.finish(); standard.showUpdateInstalledAndRelaunched(relaunched,acknowledgement:acknowledgement)
+        session.finish(); standard.showUpdateInstalledAndRelaunched(relaunched,acknowledgement:acknowledgement)
     }
-    func dismissUpdateInstallation() { terminationTask?.cancel(); session.finish(); custom = false; standard.dismissUpdateInstallation() }
+    func dismissUpdateInstallation() { session.finish(); custom = false; standard.dismissUpdateInstallation() }
     func showUpdateInFocus() {
         if custom { NotificationCenter.default.post(name:SidebarUpdateSession.focus,object:session) }
         else { standard.showUpdateInFocus() }
