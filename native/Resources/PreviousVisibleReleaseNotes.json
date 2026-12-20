@@ -1,25 +1,69 @@
 {
-  "version": "1.5.9",
-  "build": 44,
+  "version": "1.5.10",
+  "build": 45,
   "showOnLaunch": true,
   "title": {
-    "fr": "Redémarrage après une mise à jour",
-    "en": "Restarting after an update"
+    "fr": "Réglages des sites et restauration des onglets",
+    "en": "Site controls and tab recovery"
   },
   "subtitle": {
-    "fr": "La fermeture d’Arc Reborn a été corrigée pour que l’installation puisse se terminer.",
-    "en": "Arc Reborn now handles shutdown correctly so installation can finish."
+    "fr": "Vérifiez le profil avant de modifier les données d’un site et retrouvez vos onglets à partir d’une sauvegarde.",
+    "en": "Check which profile a site uses before clearing its data, and recover your tabs from a backup."
   },
   "highlights": [
     {
-      "symbol": "arrow.clockwise",
+      "symbol": "slider.horizontal.3",
       "title": {
-        "fr": "Fin du redémarrage bloqué",
-        "en": "Fixed a restart hang"
+        "fr": "Autorisations par profil",
+        "en": "Permissions by profile"
       },
       "detail": {
-        "fr": "Arc Reborn ferme les fenêtres Chromium restées ouvertes en arrière-plan avant de redémarrer.",
-        "en": "Arc Reborn closes leftover Chromium background windows before restarting."
+        "fr": "Le menu du site affiche son adresse, le profil et les permissions de caméra, microphone, localisation et notifications. Les réglages détaillés s’ouvrent dans une fenêtre temporaire.",
+        "en": "Site controls show the site, its profile, and camera, microphone, location, and notification permissions. Detailed settings open in a temporary window."
+      }
+    },
+    {
+      "symbol": "trash",
+      "title": {
+        "fr": "Effacement des cookies et du cache",
+        "en": "Clearing cookies and cache"
+      },
+      "detail": {
+        "fr": "La confirmation indique si vous effacez les cookies de la page ou le cache HTTP du profil entier. Si la page change ou se recharge, l’ancienne confirmation est annulée.",
+        "en": "The confirmation tells you whether you’re clearing cookies for the current page or the whole profile’s HTTP cache. Navigating or reloading cancels the previous confirmation."
+      }
+    },
+    {
+      "symbol": "arrow.uturn.backward",
+      "title": {
+        "fr": "Restaurer les onglets",
+        "en": "Restore tabs"
+      },
+      "detail": {
+        "fr": "Prévisualisez les espaces et les onglets d’une sauvegarde avant de la restaurer. Arc Reborn conserve l’état précédent pour revenir en arrière.",
+        "en": "Preview the spaces and tabs in a backup before restoring it. Arc Reborn keeps the previous state so you can go back."
+      }
+    },
+    {
+      "symbol": "camera",
+      "title": {
+        "fr": "Captures privées et connexions",
+        "en": "Private captures and sign-ins"
+      },
+      "detail": {
+        "fr": "Les captures privées proposent d’abord « Enregistrer sous… » et indiquent clairement quand elles rejoignent la bibliothèque commune. Les fenêtres de connexion indiquent le profil utilisé.",
+        "en": "Private captures offer Save As first and clearly label the shared library option. Sign-in windows show which profile they use."
+      }
+    },
+    {
+      "symbol": "arrow.clockwise",
+      "title": {
+        "fr": "Réessayer un redémarrage",
+        "en": "Retry a restart"
+      },
+      "detail": {
+        "fr": "Si un onglet annule le redémarrage après une mise à jour, la carte de mise à jour l’indique et permet de réessayer.",
+        "en": "If a tab cancels a restart after an update, the update card explains what happened and lets you try again."
       }
     }
   ]

@@ -2,22 +2,6 @@
 #include "ExternalAppLinkPolicy.h"
 // A handoff is a one-time action attached to a visible document. External URLs
 // never become browser addresses, popup tabs, or entries in the session.
-static NSString *ExternalAppScheme(NSString *address) {
-  NSRange colon = [address rangeOfString:@":"];
-  if (colon.location == NSNotFound || colon.location < 2 || colon.location > 128) return nil;
-  NSString *scheme = [address substringToIndex:colon.location].lowercaseString;
-  static NSSet<NSString *> *reserved = [NSSet setWithArray:@[
-    @"http", @"https", @"about", @"blob", @"data", @"javascript", @"file", @"filesystem",
-    @"chrome", @"devtools", @"view-source", @"ws", @"wss", @"ftp", @"urn",
-    @"afp", @"applescript", @"disk", @"disks", @"hcp", @"ie.http", @"mk",
-    @"ms-help", @"nntp", @"res", @"shell", @"vbscript", @"vnd.ms.radio",
-    @"smb", @"nfs", @"sftp", @"ssh", @"telnet", @"vnc", @"jar", @"resource"
-  ]];
-  if ([reserved containsObject:scheme] || [scheme hasPrefix:@"chrome-"] || [scheme hasPrefix:@"local+"] ||
-      [scheme hasPrefix:@"x-apple"] || [scheme hasPrefix:@"x-webkit"] || [scheme hasPrefix:@"webkit-"]) return nil;
-  return scheme;
-}
-
 static bool DeclaresExternalScheme(NSBundle *bundle, NSString *scheme) {
   NSArray *types = [bundle objectForInfoDictionaryKey:@"CFBundleURLTypes"];
   if (![types isKindOfClass:NSArray.class]) return false;

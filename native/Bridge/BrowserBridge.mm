@@ -890,11 +890,16 @@ class NativeClient : public CefClient,
   bool HandleExternalLink(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, NSString *url, bool userAction) {
     NSString *scheme = ExternalAppScheme(url);
     if (!scheme) return false;
-    if (embedded_ && userAction && !quitting && frame && frame->IsMain() &&
-        ![engine_.delegate respondsToSelector:@selector(browserShouldCancelAuthenticationNavigation:url:)]) {
-      NSView *page = chrome_ ? VisibleChromePage(tabID_) : (__bridge NSView *)browser->GetHost()->GetWindowHandle();
-      AskToOpenExternalApp(browser,tabID_,page,url,scheme);
-    }
+    if (!embedded_ || quitting || !frame || !frame->IsMain() ||
+        [engine_.delegate respondsToSelector:@selector(browserShouldCancelAuthenticationNavigation:url:)]) return true;
+    const NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    bool authReturn = authReturn_.matches([NSURLComponents componentsWithString:Str(frame->GetURL())], url, now);
+    // Chromium can still report a gesture for a script scheduled after a click.
+    if (!authReturn && (!userAction || (now < authReturn_.expires && authReturn_.targetsCallback(url)))) return true;
+    NSView *page = chrome_ ? VisibleChromePage(tabID_) : (__bridge NSView *)browser->GetHost()->GetWindowHandle();
+    // Consume on presentation, including Cancel. A delayed retry must never
+    // reopen the sheet or deliver a code without another explicit click.
+    if (AskToOpenExternalApp(browser,tabID_,page,url,scheme) && authReturn) authReturn_ = {};
     return true;
   }
   bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool gesture, bool redirect) override {
@@ -908,6 +913,7 @@ class NativeClient : public CefClient,
     }
     if (chrome_ && frame->IsMain()) {
       NSURLComponents *location = [NSURLComponents componentsWithString:url];
+      if (!ExternalAppScheme(url)) authReturn_.observe(location, NSProcessInfo.processInfo.systemUptime);
       if ([@[@"http",@"https"] containsObject:location.scheme.lowercaseString]) offeredDiscordInvites.erase(tabID_.UTF8String);
       ExtensionStoreCompatibility(browser, [location.scheme isEqualToString:@"https"] && [location.host isEqualToString:@"chromewebstore.google.com"] && !location.user && !location.password);
     }
@@ -1168,6 +1174,7 @@ class NativeClient : public CefClient,
   NSString *tabID_;
   bool embedded_;
   bool chrome_;
+  ExternalAuthReturn authReturn_;
   std::shared_ptr<std::map<int, std::string>> pendingPopups_ = std::make_shared<std::map<int, std::string>>();
   std::shared_ptr<bool> popupLifetime_;
   std::function<void(bool)> popupFinished_;

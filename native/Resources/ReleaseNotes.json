@@ -1,69 +1,25 @@
 {
-  "version": "1.5.10",
-  "build": 45,
+  "version": "1.5.11",
+  "build": 46,
   "showOnLaunch": true,
   "title": {
-    "fr": "Réglages des sites et restauration des onglets",
-    "en": "Site controls and tab recovery"
+    "fr": "Retour à l’application après connexion",
+    "en": "Return to your app after signing in"
   },
   "subtitle": {
-    "fr": "Vérifiez le profil avant de modifier les données d’un site et retrouvez vos onglets à partir d’une sauvegarde.",
-    "en": "Check which profile a site uses before clearing its data, and recover your tabs from a backup."
+    "fr": "Après une connexion dans Arc Reborn, vous pouvez à nouveau revenir à des applications comme Shadow PC.",
+    "en": "After signing in through Arc Reborn, you can once again return to apps like Shadow PC."
   },
   "highlights": [
     {
-      "symbol": "slider.horizontal.3",
+      "symbol": "arrow.up.forward.app",
       "title": {
-        "fr": "Autorisations par profil",
-        "en": "Permissions by profile"
+        "fr": "Confirmation d’ouverture",
+        "en": "Confirm before opening"
       },
       "detail": {
-        "fr": "Le menu du site affiche son adresse, le profil et les permissions de caméra, microphone, localisation et notifications. Les réglages détaillés s’ouvrent dans une fenêtre temporaire.",
-        "en": "Site controls show the site, its profile, and camera, microphone, location, and notification permissions. Detailed settings open in a temporary window."
-      }
-    },
-    {
-      "symbol": "trash",
-      "title": {
-        "fr": "Effacement des cookies et du cache",
-        "en": "Clearing cookies and cache"
-      },
-      "detail": {
-        "fr": "La confirmation indique si vous effacez les cookies de la page ou le cache HTTP du profil entier. Si la page change ou se recharge, l’ancienne confirmation est annulée.",
-        "en": "The confirmation tells you whether you’re clearing cookies for the current page or the whole profile’s HTTP cache. Navigating or reloading cancels the previous confirmation."
-      }
-    },
-    {
-      "symbol": "arrow.uturn.backward",
-      "title": {
-        "fr": "Restaurer les onglets",
-        "en": "Restore tabs"
-      },
-      "detail": {
-        "fr": "Prévisualisez les espaces et les onglets d’une sauvegarde avant de la restaurer. Arc Reborn conserve l’état précédent pour revenir en arrière.",
-        "en": "Preview the spaces and tabs in a backup before restoring it. Arc Reborn keeps the previous state so you can go back."
-      }
-    },
-    {
-      "symbol": "camera",
-      "title": {
-        "fr": "Captures privées et connexions",
-        "en": "Private captures and sign-ins"
-      },
-      "detail": {
-        "fr": "Les captures privées proposent d’abord « Enregistrer sous… » et indiquent clairement quand elles rejoignent la bibliothèque commune. Les fenêtres de connexion indiquent le profil utilisé.",
-        "en": "Private captures offer Save As first and clearly label the shared library option. Sign-in windows show which profile they use."
-      }
-    },
-    {
-      "symbol": "arrow.clockwise",
-      "title": {
-        "fr": "Réessayer un redémarrage",
-        "en": "Retry a restart"
-      },
-      "detail": {
-        "fr": "Si un onglet annule le redémarrage après une mise à jour, la carte de mise à jour l’indique et permet de réessayer.",
-        "en": "If a tab cancels a restart after an update, the update card explains what happened and lets you try again."
+        "fr": "Même si le site vous redirige après quelques secondes, Arc Reborn vous demande votre accord avant d’ouvrir l’application. Si vous annulez, la même redirection automatique ne relance pas la demande.",
+        "en": "Even if the site redirects you after a delay, Arc Reborn asks before opening the app. If you cancel, repeating the same automatic redirect won’t prompt you again."
       }
     }
   ]

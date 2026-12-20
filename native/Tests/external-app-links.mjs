@@ -83,6 +83,9 @@ try {
   const sheet = (...buttons) => run(binary, ['--sheet', String(proc.pid), ...buttons]);
   const received = () => readFile(path.join(dir, 'received.json'), 'utf8').then(JSON.parse, () => null);
   async function click(id) {
+    // CDP input alone does not activate the AppKit window after an OS handoff.
+    run(binary, ['--activate', String(proc.pid)]);
+    await delay(150);
     const [x, y] = await evaluate('(()=>{const r=document.getElementById(' + JSON.stringify(id) + ').getBoundingClientRect();return [r.x+4,r.y+4]})()');
     for (const type of ['mousePressed','mouseReleased']) await rpc('Input.dispatchMouseEvent', {type,x,y,button:'left',clickCount:1});
   }
@@ -127,6 +130,99 @@ try {
   await until('new page', () => evaluate('location.pathname==="/changed" && !!document.querySelector("#next")'));
   await click('next');
   await until('ordinary web navigation', () => evaluate('location.pathname==="/suite"'));
+
+  // Serve the entire authorization flow in this disposable target. Only our
+  // temporary receiver gets a synthetic code. Always cancel the real app.
+  const issuer = 'https://auth.eu.shadow.tech';
+  const consent = issuer + '/ui/hydra/consent';
+  const finish = issuer + '/hydra/oauth2/auth?consent_verifier=test';
+  const shadow = 'tech.shadow://openidconnect/callback';
+  const shadowName = run(binary, ['--app-name', shadow]);
+  const authRoute = scheme + '://openidconnect/callback';
+  const authState = 'test/return+value';
+  let resultURL;
+  const authErrors = [];
+  const serveAuth = event => {
+    const packet = JSON.parse(event.data);
+    if (packet.method !== 'Fetch.requestPaused') return;
+    const {requestId, request} = packet.params;
+    let response;
+    if (request.url.startsWith(issuer + '/hydra/oauth2/auth?client_id=')) {
+      response = {responseCode:302, responseHeaders:[{name:'Location', value:issuer + '/ui/hydra/landing'}], body:''};
+    } else if (request.url === finish || (request.url === consent && request.method === 'POST')) {
+      const location = request.url === finish ? resultURL : finish;
+      response = {responseCode:303, responseHeaders:[{name:'Location', value:location}], body:''};
+    } else {
+      const html = '<title>Connexion simulée</title><form method="post" action="' + consent +
+        '"><button id="submit">Continuer</button></form>';
+      response = {responseCode:200, responseHeaders:[{name:'Content-Type', value:'text/html; charset=utf-8'}],
+        body:Buffer.from(html).toString('base64')};
+    }
+    void rpc('Fetch.fulfillRequest', {requestId, ...response}).catch(error => authErrors.push(error));
+  };
+  ws.addEventListener('message', serveAuth);
+  await rpc('Fetch.enable', {patterns:[{urlPattern:issuer+'/*'}, {urlPattern:'https://login.example.invalid/*'}]});
+  async function authPage(url) {
+    await rpc('Page.navigate', {url});
+    await until('authorization document', () => evaluate('location.href===' + JSON.stringify(url) +
+      ' && document.readyState==="complete" && !!document.querySelector("#submit")'));
+  }
+  async function beginAuth(route) {
+    run(binary, ['--activate', String(proc.pid)]);
+    const query = new URLSearchParams({client_id:'test-client', response_type:'code', redirect_uri:route, state:authState});
+    resultURL = route + '?code=fixture%2Fonly&state=' + encodeURIComponent(authState);
+    await rpc('Page.navigate', {url:issuer + '/hydra/oauth2/auth?' + query});
+    await until('initial login redirect', () => evaluate('location.pathname==="/ui/hydra/landing"'));
+    await authPage('https://login.example.invalid/authorize?response_type=code&redirect_uri=https%3A%2F%2Fauth.eu.shadow.tech%2Flogin');
+    await authPage(consent);
+  }
+  const deferredReturn = async url => {
+    run(binary, ['--activate', String(proc.pid)]);
+    await evaluate('setTimeout(()=>location.href=' + JSON.stringify(url) + ', 80)');
+    await delay(500);
+  };
+  await rm(path.join(dir, 'received.json'));
+  await beginAuth(authRoute);
+  await rpc('Runtime.evaluate', {expression:'location.href=' + JSON.stringify(resultURL + '-wrong'), userGesture:true});
+  await delay(350);
+  assert.equal(sheet(), '', 'A recent gesture cannot validate the wrong state');
+  await deferredReturn(resultURL + '-wrong');
+  assert.equal(sheet(), '', 'Reject callbacks for a different login');
+  await evaluate('document.body.appendChild(document.createElement("iframe")).src=' + JSON.stringify(resultURL));
+  await delay(400);
+  assert.equal(sheet(), '', 'An iframe cannot finish the login');
+  await click('submit');
+  await until('OAuth form redirects', () => sheet().includes('Ouvrir Link Receiver ?'));
+  assert.ok(sheet().includes('auth.eu.shadow.tech'));
+  assert.ok(!sheet().includes('fixture'));
+  assert.equal(await received(), null);
+  sheet('Annuler');
+  await until('cancel login return', () => !sheet());
+  await deferredReturn(resultURL);
+  assert.equal(sheet(), '', 'Cancel consumes the automatic offer');
+  assert.equal(await received(), null);
+  await beginAuth(authRoute);
+  await deferredReturn(resultURL);
+  await until('deferred OAuth confirmation', () => sheet().includes('Ouvrir Link Receiver ?'));
+  sheet('Ouvrir Link Receiver');
+  assert.deepEqual(await until('confirmed authorization return', received), [resultURL]);
+  assert.equal(await evaluate('location.href'), consent);
+  assert.ok((await rpc('Page.getNavigationHistory')).entries.every(e => !e.url.startsWith(scheme + ':')));
+  assert.equal((await targets()).length, 1);
+  console.log('PASS OAuth: form redirects, federated login, deferred return, wrong state, iframe, cancellation, exact delivery and history');
+  if (shadowName) {
+    await beginAuth(shadow);
+    await click('submit');
+    await until('Shadow PC confirmation', () => sheet().includes('Ouvrir '+shadowName+' ?'));
+    assert.ok(sheet().includes('auth.eu.shadow.tech'));
+    sheet('Annuler');
+    await until('cancel Shadow PC', () => !sheet());
+    console.log('PASS Shadow PC: simulated consent and redirects to the registered app, confirmation cancelled');
+  }
+  await rpc('Fetch.disable');
+  ws.removeEventListener('message', serveAuth);
+  assert.deepEqual(authErrors, []);
+
   // Fulfill official-origin invite fixtures inside this disposable browser.
   // No Discord API, local RPC, account or server-joining action is involved.
   const discordLink = 'discord:///invite-proxy/gca';
